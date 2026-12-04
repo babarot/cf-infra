@@ -1,0 +1,327 @@
+// Package infra drives plan, apply and validate: it reads manifests,
+// resolves names, fetches and plans each target, prints the plan and runs
+// it. It is the only package that knows every other.
+package infra
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/sync/errgroup"
+
+	"github.com/babarot/cf-infra/internal/cf"
+	"github.com/babarot/cf-infra/internal/dns"
+	"github.com/babarot/cf-infra/internal/manifest"
+	"github.com/babarot/cf-infra/internal/resolve"
+	"github.com/babarot/cf-infra/internal/ui"
+)
+
+// ErrAlreadyReported is returned when the error has been printed already;
+// the command exits 1 without printing it again.
+var ErrAlreadyReported = errors.New("already reported")
+
+// fetchConcurrency bounds parallel fetches. Reading is the only parallel
+// part; apply runs one target at a time (ADR-006).
+const fetchConcurrency = 8
+
+// Engine runs commands against one Cloudflare client.
+type Engine struct {
+	Client  *cf.Client
+	Printer *ui.Printer
+	// Now returns the current time; tests fix it so durations do not vary.
+	Now func() time.Time
+}
+
+func (e *Engine) now() time.Time {
+	if e.Now != nil {
+		return e.Now()
+	}
+	return time.Now()
+}
+
+// Target is one unit plan and apply work on.
+type Target struct {
+	Kind string
+	Name string
+
+	doc  *manifest.ZoneDoc
+	zone resolve.Zone
+
+	DNS *dns.Plan
+	// Err leaves the target out of the plan.
+	Err     error
+	elapsed time.Duration
+}
+
+// Label is how output names the target.
+func (t *Target) Label() string { return t.Kind + " " + t.Name }
+
+// HasChanges reports whether the target is planned and changes something.
+func (t *Target) HasChanges() bool { return t.Err == nil && t.DNS != nil && t.DNS.HasChanges() }
+
+// PlanResult is the outcome of planning.
+type PlanResult struct {
+	Targets []*Target
+}
+
+// Changed returns the targets with changes, in apply order.
+func (r *PlanResult) Changed() []*Target {
+	var out []*Target
+	for _, t := range r.Targets {
+		if t.HasChanges() {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// Failed returns the targets left out of the plan.
+func (r *PlanResult) Failed() []*Target {
+	var out []*Target
+	for _, t := range r.Targets {
+		if t.Err != nil {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// Counts sums the changes of every planned target.
+func (r *PlanResult) Counts() (create, update, del int) {
+	for _, t := range r.Changed() {
+		c, u, d := t.DNS.Counts()
+		create, update, del = create+c, update+u, del+d
+	}
+	return
+}
+
+// Validate reads and checks the manifests without calling the API.
+func Validate(p *ui.Printer, paths []string) (*manifest.Set, error) {
+	set, err := manifest.Load(paths)
+	if err != nil {
+		if errs, ok := errors.AsType[manifest.Errors](err); ok {
+			for _, e := range errs {
+				p.Error(e)
+			}
+			return nil, ErrAlreadyReported
+		}
+		return nil, err
+	}
+	errs, _ := manifest.Validate(set)
+	if len(errs) > 0 {
+		for _, e := range errs {
+			p.Error(e)
+		}
+		return nil, ErrAlreadyReported
+	}
+	return set, nil
+}
+
+// Plan reads the manifests, fetches what they name and plans every target.
+// It prints progress and the plan.
+func (e *Engine) Plan(ctx context.Context, paths []string) (*PlanResult, error) {
+	p := e.Printer
+	p.Progress(fmt.Sprintf("Reading desired state from %s ...", strings.Join(paths, ", ")))
+	set, err := Validate(p, paths)
+	if err != nil {
+		return nil, err
+	}
+	res := &PlanResult{}
+	for _, z := range set.Zones {
+		res.Targets = append(res.Targets, &Target{Kind: manifest.KindZone, Name: strings.TrimSuffix(strings.ToLower(z.Metadata.Name), "."), doc: z})
+	}
+	// Zones run last in apply order; among them, by name.
+	sort.SliceStable(res.Targets, func(i, j int) bool { return res.Targets[i].Name < res.Targets[j].Name })
+	if len(res.Targets) == 0 {
+		p.Message("\nNo targets found in the manifests.")
+		return res, nil
+	}
+
+	p.Progress("Fetching current state from Cloudflare API ...")
+	p.Blank()
+	start := e.now()
+	width := 0
+	for _, t := range res.Targets {
+		width = max(width, len(t.Label()))
+	}
+	report := func(t *Target) { p.Progress(fetchRow(t, width)) }
+
+	zones, err := resolve.Zones(ctx, e.Client)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, context.Canceled
+		}
+		return nil, fmt.Errorf("zones cannot be listed: %s", describe(err))
+	}
+	for _, t := range res.Targets {
+		z, err := resolve.FindZone(zones, t.doc.Metadata.Name, t.doc.Metadata.Account)
+		if err != nil {
+			t.Err = err
+			continue
+		}
+		t.zone = z
+	}
+
+	tunnels := newTunnelCache(e.Client)
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(fetchConcurrency)
+	for _, t := range res.Targets {
+		if t.Err != nil {
+			report(t)
+			continue
+		}
+		g.Go(func() error {
+			began := e.now()
+			e.planZone(gctx, t, tunnels)
+			t.elapsed = e.now().Sub(began)
+			if gctx.Err() == nil {
+				report(t)
+			}
+			return nil
+		})
+	}
+	_ = g.Wait()
+	if ctx.Err() != nil {
+		return nil, context.Canceled
+	}
+
+	failed := res.Failed()
+	p.Blank()
+	took := e.now().Sub(start).Seconds()
+	if len(failed) > 0 {
+		p.Message(fmt.Sprintf("%s Fetched %s in %.1fs, %d skipped", ui.Icon(ui.IconError), plural(len(res.Targets), "target"), took, len(failed)))
+	} else {
+		p.Message(fmt.Sprintf("%s Fetched %s in %.1fs", ui.Icon(ui.IconSuccess), plural(len(res.Targets), "target"), took))
+	}
+	for _, t := range failed {
+		p.ErrorReport(t.Label(), t.Err.Error())
+	}
+	e.printPlan(res)
+	return res, nil
+}
+
+func (e *Engine) planZone(ctx context.Context, t *Target, tunnels *tunnelCache) {
+	desired, err := desiredRecords(ctx, t, tunnels)
+	if err != nil {
+		t.Err = err
+		return
+	}
+	remote, err := dns.Fetch(ctx, e.Client, t.zone.ID)
+	if err != nil {
+		t.Err = fmt.Errorf("DNS records cannot be read: %s", describe(err))
+		return
+	}
+	plan := dns.Build(dns.Input{
+		Zone:    t.zone.Name,
+		Mode:    t.doc.RecordsMode(),
+		Ignore:  t.doc.Ignore,
+		Desired: desired,
+		Remote:  remote,
+	})
+	t.DNS = plan
+	if len(plan.Errors) > 0 {
+		t.Err = errors.New(strings.Join(plan.Errors, "\n"))
+	}
+}
+
+// desiredRecords turns the manifest's records into their stored form, with
+// Tunnel references resolved.
+func desiredRecords(ctx context.Context, t *Target, tunnels *tunnelCache) ([]dns.Desired, error) {
+	var out []dns.Desired
+	for _, r := range t.doc.Spec.Records {
+		name, err := manifest.FQDN(t.zone.Name, r.Name)
+		if err != nil {
+			return nil, err
+		}
+		d := dns.Desired{Type: r.Type, Name: name, TTL: r.TTL, Proxied: r.Proxied, Comment: r.Comment, Priority: r.Priority}
+		switch {
+		case r.Tunnel != nil:
+			list, err := tunnels.get(ctx, t.zone.AccountID)
+			if err != nil {
+				return nil, fmt.Errorf("tunnels cannot be listed: %s", describe(err))
+			}
+			tun, err := resolve.FindTunnel(list, *r.Tunnel)
+			if err != nil {
+				return nil, err
+			}
+			d.Content = manifest.TunnelTarget(tun.ID)
+			d.Tunnel = tun.Name
+		case r.Content != nil:
+			c, err := manifest.Content(r.Type, *r.Content)
+			if err != nil {
+				return nil, err
+			}
+			d.Content = c
+		}
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+// tunnelCache lists each account's Tunnels once, when a manifest first
+// refers to one.
+type tunnelCache struct {
+	c  *cf.Client
+	mu sync.Mutex
+	m  map[string]*tunnelEntry
+}
+
+type tunnelEntry struct {
+	once sync.Once
+	list []resolve.Tunnel
+	err  error
+}
+
+func newTunnelCache(c *cf.Client) *tunnelCache {
+	return &tunnelCache{c: c, m: map[string]*tunnelEntry{}}
+}
+
+func (tc *tunnelCache) get(ctx context.Context, accountID string) ([]resolve.Tunnel, error) {
+	tc.mu.Lock()
+	e, ok := tc.m[accountID]
+	if !ok {
+		e = &tunnelEntry{}
+		tc.m[accountID] = e
+	}
+	tc.mu.Unlock()
+	e.once.Do(func() { e.list, e.err = resolve.Tunnels(ctx, tc.c, accountID) })
+	return e.list, e.err
+}
+
+// describe says what an API error was, without the request path, which
+// holds IDs.
+func describe(err error) string {
+	if apiErr, ok := errors.AsType[*cf.Error](err); ok {
+		if apiErr.Status == 0 {
+			return fmt.Sprintf("no response: %v", apiErr.Cause)
+		}
+		var msgs []string
+		for _, m := range apiErr.Errors {
+			msgs = append(msgs, fmt.Sprintf("%s (code %d)", m.Message, m.Code))
+		}
+		s := fmt.Sprintf("HTTP %d", apiErr.Status)
+		if len(msgs) > 0 {
+			s += ": " + strings.Join(msgs, "; ")
+		}
+		if apiErr.Status == 403 {
+			s += ". The token may lack the permission"
+		}
+		return s
+	}
+	if inc, ok := errors.AsType[*cf.IncompleteError](err); ok {
+		return "the listing is incomplete: " + inc.Reason
+	}
+	return err.Error()
+}
+
+func plural(n int, word string) string {
+	if n == 1 {
+		return fmt.Sprintf("1 %s", word)
+	}
+	return fmt.Sprintf("%d %ss", n, word)
+}

@@ -1,0 +1,155 @@
+package infra
+
+import (
+	"fmt"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/babarot/cf-infra/internal/dns"
+	"github.com/babarot/cf-infra/internal/ui"
+)
+
+// fetchRow is the line printed when a target has been fetched and planned.
+func fetchRow(t *Target, width int) string {
+	name := t.Label() + strings.Repeat(" ", width-len(t.Label()))
+	took := fmt.Sprintf("%4.1fs", t.elapsed.Seconds())
+	switch {
+	case t.Err != nil:
+		first, _, _ := strings.Cut(t.Err.Error(), "\n")
+		return fmt.Sprintf("%s%s %s  %s  %s", ui.IndentRoot, ui.Icon(ui.IconError), ui.Bold.Render(name), ui.Dim.Render(took), ui.Dim.Render(first))
+	case t.HasChanges():
+		c, u, d := t.DNS.Counts()
+		return fmt.Sprintf("%s%s %s  %s  %s", ui.IndentRoot, ui.Icon(ui.IconChange), name, ui.Dim.Render(took), plural(c+u+d, "change"))
+	}
+	return fmt.Sprintf("%s%s %s  %s  %s", ui.IndentRoot, ui.Icon(ui.IconSuccess), ui.Dim.Render(name), ui.Dim.Render(took), ui.Dim.Render("up to date"))
+}
+
+func (e *Engine) printPlan(res *PlanResult) {
+	p := e.Printer
+	changed := res.Changed()
+	if len(changed) == 0 {
+		if len(res.Failed()) > 0 {
+			p.Message("\nNo changes computed. Some targets were skipped due to errors above.")
+		} else {
+			p.Message("\nNo changes. Infrastructure is up-to-date.")
+		}
+		p.Message(ui.Dim.Render(fmt.Sprintf("Cloudflare API: %s", plural(int(e.Client.Requests()), "request"))))
+		return
+	}
+	p.Separator()
+	for _, t := range changed {
+		p.Block(zoneBlock(t, p.Width()))
+	}
+	c, u, d := res.Counts()
+	var b strings.Builder
+	fmt.Fprintf(&b, "Plan: %s %s to create   %s %s to update   %s %s to destroy\n",
+		ui.Icon(ui.IconAdd), ui.Bold.Render(fmt.Sprint(c)),
+		ui.Icon(ui.IconChange), ui.Bold.Render(fmt.Sprint(u)),
+		ui.Icon(ui.IconRemove), ui.Bold.Render(fmt.Sprint(d)))
+	b.WriteString("      " + ui.Dim.Render("in "+plural(len(changed), "target")))
+	if up := len(res.Targets) - len(changed) - len(res.Failed()); up > 0 {
+		b.WriteString(ui.Dim.Render(fmt.Sprintf(" · %d up to date", up)))
+	}
+	if f := len(res.Failed()); f > 0 {
+		b.WriteString(ui.Dim.Render(" · ") + ui.Red.Render(fmt.Sprintf("%d skipped", f)))
+	}
+	b.WriteString("\n" + ui.Dim.Render(fmt.Sprintf("Cloudflare API: %s", plural(int(e.Client.Requests()), "request"))))
+	p.Summary(b.String())
+}
+
+// zoneBlock renders a zone's planned changes.
+func zoneBlock(t *Target, width int) []string {
+	c, u, d := t.DNS.Counts()
+	var right []string
+	if c > 0 {
+		right = append(right, fmt.Sprintf("%d to create", c))
+	}
+	if u > 0 {
+		right = append(right, fmt.Sprintf("%d to update", u))
+	}
+	if d > 0 {
+		right = append(right, fmt.Sprintf("%d to destroy", d))
+	}
+	lines := []string{ui.Header(ui.IconChange, t.Kind, t.Name, strings.Join(right, " · "))}
+	lines = append(lines, ui.IndentItem+ui.Icon(ui.IconChange)+" "+ui.Bold.Render("records"))
+	for _, s := range t.DNS.RRsets {
+		head := ui.IndentSub + ui.Icon(string(s.Op)) + " " + ui.Bold.Render(s.Type+" "+s.Name)
+		if s.Whole {
+			head += ui.Dim.Render("  not in manifests; reconcile: authoritative")
+		}
+		lines = append(lines, head)
+		for _, l := range s.Lines {
+			lines = append(lines, recordLines(l, width)...)
+		}
+		for _, w := range s.Warnings {
+			lines = append(lines, ui.IndentSub2+ui.Yellow.Render(ui.IconWarning+" "+w))
+		}
+	}
+	for _, n := range t.DNS.Notes {
+		lines = append(lines, ui.IndentItem+ui.Dim.Render(n))
+	}
+	return lines
+}
+
+func recordLines(l dns.Line, width int) []string {
+	ind := ui.IndentSub2
+	content := showContent(l.Type, l.Content, l.Tunnel)
+	switch l.Op {
+	case dns.OpKeep:
+		return []string{ind + "  " + ui.Dim.Render(content)}
+	case dns.OpDelete:
+		return []string{ind + ui.Icon(ui.IconRemove) + " " + ui.Red.Render(content)}
+	case dns.OpCreate:
+		s := ind + ui.Icon(ui.IconAdd) + " " + ui.Green.Render(content)
+		var extra []string
+		for _, f := range l.Fields {
+			extra = append(extra, f.Name+" "+f.New)
+		}
+		if len(extra) > 0 {
+			s += ui.Dim.Render("  " + strings.Join(extra, "  "))
+		}
+		return []string{s}
+	}
+	var out []string
+	if l.OldContent != "" {
+		old := showContent(l.Type, l.OldContent, "")
+		first := ind + ui.Icon(ui.IconChange) + " " + ui.Dim.Render(old) + " " + ui.Dim.Render(ui.IconArrow) + " " + ui.Bold.Render(content)
+		plain := len(ind) + 2 + utf8.RuneCountInString(old) + 3 + utf8.RuneCountInString(content)
+		if width > 0 && plain > width {
+			out = append(out, ind+ui.Icon(ui.IconChange)+" "+ui.Dim.Render(old),
+				ind+"  "+ui.Dim.Render(ui.IconArrow)+" "+ui.Bold.Render(content))
+		} else {
+			out = append(out, first)
+		}
+		if len(l.Fields) > 0 {
+			out = append(out, ind+"  "+fieldChanges(l.Fields))
+		}
+	} else {
+		out = append(out, ind+ui.Icon(ui.IconChange)+" "+content+"  "+fieldChanges(l.Fields))
+	}
+	for _, im := range l.Implied {
+		out = append(out, fmt.Sprintf("%s    %s %s  %s %s %s  %s", ind, ui.Cyan.Render(ui.IconImplied), im.Field,
+			ui.Dim.Render(im.Old), ui.Dim.Render(ui.IconArrow), ui.Bold.Render(im.New), ui.Dim.Render(im.Reason)))
+	}
+	return out
+}
+
+func fieldChanges(fs []dns.FieldChange) string {
+	parts := make([]string, len(fs))
+	for i, f := range fs {
+		parts[i] = f.Name + " " + ui.Dim.Render(f.Old) + " " + ui.Dim.Render(ui.IconArrow) + " " + ui.Bold.Render(f.New)
+	}
+	return strings.Join(parts, "  ")
+}
+
+// showContent is how a record's content reads in the plan: TXT quoted, and
+// a Tunnel's CNAME with the Tunnel's name.
+func showContent(t, content, tunnel string) string {
+	switch {
+	case tunnel != "":
+		return fmt.Sprintf("tunnel %s (%s)", tunnel, content)
+	case t == "TXT" && !strings.HasPrefix(content, `"`):
+		return `"` + content + `"`
+	}
+	return content
+}
