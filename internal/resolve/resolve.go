@@ -78,6 +78,9 @@ func FindZone(zones []Zone, name, account string) (Zone, error) {
 type Tunnel struct {
 	ID   string
 	Name string
+	// ConfigSrc is "cloudflare" when Cloudflare holds the ingress, and
+	// "local" when cloudflared reads it from a file.
+	ConfigSrc string
 }
 
 // Tunnels lists the Tunnels of an account that are not deleted.
@@ -90,13 +93,14 @@ func Tunnels(ctx context.Context, c *cf.Client, accountID string) ([]Tunnel, err
 	for _, raw := range items {
 		var t Tunnel
 		var j struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
+			ID        string `json:"id"`
+			Name      string `json:"name"`
+			ConfigSrc string `json:"config_src"`
 		}
 		if err := json.Unmarshal(raw, &j); err != nil {
 			return nil, fmt.Errorf("a tunnel cannot be read: %w", err)
 		}
-		t.ID, t.Name = j.ID, j.Name
+		t.ID, t.Name, t.ConfigSrc = j.ID, j.Name, j.ConfigSrc
 		out = append(out, t)
 	}
 	return out, nil

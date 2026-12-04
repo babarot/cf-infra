@@ -12,7 +12,7 @@ import (
 var layers = map[string]int{
 	"cf": 1, "ui": 1,
 	"manifest": 2, "write": 2,
-	"resolve": 3, "dns": 3, "zonesetting": 3, "access": 3,
+	"resolve": 3, "dns": 3, "zonesetting": 3, "access": 3, "tunnel": 3,
 	"infra": 5,
 }
 

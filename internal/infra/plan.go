@@ -19,6 +19,7 @@ import (
 	"github.com/babarot/cf-infra/internal/dns"
 	"github.com/babarot/cf-infra/internal/manifest"
 	"github.com/babarot/cf-infra/internal/resolve"
+	"github.com/babarot/cf-infra/internal/tunnel"
 	"github.com/babarot/cf-infra/internal/ui"
 	"github.com/babarot/cf-infra/internal/zonesetting"
 )
@@ -54,6 +55,10 @@ type Target struct {
 	doc  *manifest.ZoneDoc
 	zone resolve.Zone
 
+	tunnelDoc *manifest.TunnelDoc
+	// Tunnel is the plan of a Tunnel's ingress.
+	Tunnel *tunnel.Plan
+
 	policy  *manifest.AccessPolicyDoc
 	app     *manifest.AccessApplicationDoc
 	account resolve.Account
@@ -78,7 +83,7 @@ func (t *Target) Label() string { return t.Kind + " " + t.Name }
 
 // HasChanges reports whether the target is planned and changes something.
 func (t *Target) HasChanges() bool {
-	return t.Err == nil && (t.DNS.HasChanges() || t.Settings.HasChanges() || t.Access.HasChanges())
+	return t.Err == nil && (t.DNS.HasChanges() || t.Settings.HasChanges() || t.Access.HasChanges() || t.Tunnel.HasChanges())
 }
 
 // Reach is an application that uses a policy.
@@ -92,13 +97,16 @@ type Reach struct {
 
 // rank orders kinds for plan and apply: protection before exposure
 // (ADR-006).
-var rank = map[string]int{manifest.KindAccessPolicy: 0, manifest.KindAccessApplication: 1, manifest.KindZone: 3}
+var rank = map[string]int{manifest.KindAccessPolicy: 0, manifest.KindAccessApplication: 1, manifest.KindTunnel: 2, manifest.KindZone: 3}
 
 // Counts returns how many things the target creates, updates and deletes.
 // A setting that changes is an update.
 func (t *Target) Counts() (create, update, del int) {
 	if t.Access != nil {
 		return t.Access.Counts()
+	}
+	if t.Tunnel != nil {
+		return t.Tunnel.Counts()
 	}
 	if t.DNS != nil {
 		create, update, del = t.DNS.Counts()
@@ -186,6 +194,9 @@ func (e *Engine) Plan(ctx context.Context, paths []string) (*PlanResult, error) 
 	for _, d := range set.Applications {
 		res.Targets = append(res.Targets, &Target{Kind: manifest.KindAccessApplication, Name: d.Metadata.Name, app: d})
 	}
+	for _, d := range set.Tunnels {
+		res.Targets = append(res.Targets, &Target{Kind: manifest.KindTunnel, Name: d.Metadata.Name, tunnelDoc: d})
+	}
 	sort.SliceStable(res.Targets, func(i, j int) bool {
 		a, b := res.Targets[i], res.Targets[j]
 		if rank[a.Kind] != rank[b.Kind] {
@@ -252,13 +263,13 @@ func (e *Engine) Plan(ctx context.Context, paths []string) (*PlanResult, error) 
 		}
 	}
 
-	if err := e.planAccess(ctx, res); err != nil {
+	tunnels := newTunnelCache(e.Client)
+	if err := e.planAccess(ctx, res, tunnels); err != nil {
 		return nil, err
 	}
 	linkZones(res)
 	propagate(res)
 
-	tunnels := newTunnelCache(e.Client)
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(fetchConcurrency)
 	for _, t := range res.Targets {

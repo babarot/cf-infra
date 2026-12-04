@@ -42,6 +42,7 @@ type Fake struct {
 	TokensStatus int
 
 	accessByAccount map[string]*Access
+	tunnelConfigs   map[string]*tunnelConfig
 	bodies          []map[string]any
 	clock           int
 	pendingAfter    int
@@ -199,7 +200,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		f.requests = append(f.requests, r.Method+" "+r.URL.Path)
 	}
-	if f.serveAccess(w, r, parts) {
+	if f.serveAccess(w, r, parts) || f.serveTunnelConfig(w, r, parts) {
 		return
 	}
 	switch {

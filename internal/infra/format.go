@@ -42,6 +42,8 @@ func (e *Engine) printPlan(res *PlanResult) {
 	for _, t := range changed {
 		if t.Access != nil {
 			p.Block(accessBlock(t))
+		} else if t.Tunnel != nil {
+			p.Block(tunnelBlock(t))
 		} else {
 			p.Block(zoneBlock(t, p.Width()))
 		}
@@ -241,6 +243,42 @@ func accessBlock(t *Target) []string {
 	}
 	for _, n := range a.Notes {
 		lines = append(lines, ui.IndentItem+ui.Dim.Render(n))
+	}
+	return lines
+}
+
+// tunnelBlock renders a Tunnel's new ingress: every rule in order, with the
+// rules removed after them.
+func tunnelBlock(t *Target) []string {
+	c, u, d := t.Counts()
+	var parts []string
+	if c > 0 {
+		parts = append(parts, fmt.Sprintf("%d to create", c))
+	}
+	if u > 0 {
+		parts = append(parts, "reordered")
+	}
+	if d > 0 {
+		parts = append(parts, fmt.Sprintf("%d to destroy", d))
+	}
+	lines := []string{ui.Header(ui.IconChange, t.Kind, t.Name, strings.Join(parts, " · "))}
+	lines = append(lines, ui.IndentItem+ui.Icon(ui.IconChange)+" "+ui.Bold.Render("ingress")+ui.Dim.Render("  ordered, declared as a whole"))
+	w := 0
+	for _, l := range t.Tunnel.Lines {
+		w = max(w, utf8.RuneCountInString(l.Rule.Show()))
+	}
+	for _, l := range t.Tunnel.Lines {
+		text := fmt.Sprintf("%-*s  %s %s", w, l.Rule.Show(), ui.IconArrow, l.Rule.Service)
+		switch l.Op {
+		case "=":
+			lines = append(lines, ui.IndentSub+"  "+ui.Dim.Render(text))
+		case "+":
+			lines = append(lines, ui.IndentSub+ui.Icon(ui.IconAdd)+" "+ui.Green.Render(text))
+		case "-":
+			lines = append(lines, ui.IndentSub+ui.Icon(ui.IconRemove)+" "+ui.Red.Render(text))
+		default:
+			lines = append(lines, ui.IndentSub+ui.Icon(ui.IconChange)+" "+text)
+		}
 	}
 	return lines
 }

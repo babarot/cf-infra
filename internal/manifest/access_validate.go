@@ -76,6 +76,32 @@ func validateAccess(set *Set) Errors {
 			}
 		}
 	}
+	for _, tun := range set.Tunnels {
+		once(KindTunnel, tun.Metadata, tun.Source)
+		if tun.Spec.Ingress == nil {
+			continue
+		}
+		rules := *tun.Spec.Ingress
+		if len(rules) == 0 {
+			fail(tun.Source, "ingress is empty; it needs at least the last rule, which matches everything")
+			continue
+		}
+		for i, r := range rules {
+			last := i == len(rules)-1
+			switch {
+			case r.Service == "":
+				fail(tun.Source, "ingress[%d] has no service", i)
+			case last && (r.Hostname != nil || r.Path != nil):
+				// Cloudflare refuses an ingress whose last rule does not
+				// match everything.
+				fail(tun.Source, "the last ingress rule must match everything: it has no hostname and no path")
+			case !last && r.Hostname == nil && r.Path == nil:
+				fail(tun.Source, "ingress[%d] matches everything, so the rules after it are never used", i)
+			case r.Hostname != nil && (*r.Hostname == "" || *r.Hostname != strings.ToLower(*r.Hostname) || strings.ContainsAny(*r.Hostname, "/ ")):
+				fail(tun.Source, "ingress[%d]: hostname %q is not a lowercase hostname", i, *r.Hostname)
+			}
+		}
+	}
 	return errs
 }
 

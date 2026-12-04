@@ -9,6 +9,7 @@ import (
 
 	"github.com/babarot/cf-infra/internal/access"
 	"github.com/babarot/cf-infra/internal/dns"
+	"github.com/babarot/cf-infra/internal/tunnel"
 	"github.com/babarot/cf-infra/internal/ui"
 	"github.com/babarot/cf-infra/internal/write"
 	"github.com/babarot/cf-infra/internal/zonesetting"
@@ -103,6 +104,9 @@ func (e *Engine) Apply(ctx context.Context, res *PlanResult) ([]ApplyResult, err
 		var r ApplyResult
 		if t.Access != nil {
 			r = e.applyAccess(ctx, t, ids)
+		} else if t.Tunnel != nil {
+			c, u, d := t.Tunnel.Counts()
+			r = ApplyResult{Target: t, Ops: []Op{{Name: "update", Changes: c + u + d, Outcome: tunnel.Apply(ctx, e.Client, t.account.ID, t.Tunnel)}}}
 		} else {
 			r = e.applyZone(ctx, t)
 		}
@@ -113,7 +117,7 @@ func (e *Engine) Apply(ctx context.Context, res *PlanResult) ([]ApplyResult, err
 				applied += op.Changes
 			}
 		}
-		if t.Access != nil {
+		if t.Access != nil || t.Tunnel != nil {
 			e.reportAccess(t, r, took)
 		} else {
 			e.reportZone(t, r, took)
@@ -264,7 +268,7 @@ func (e *Engine) reportAccess(t *Target, r ApplyResult, took float64) {
 	label := t.Label()
 	op := r.Ops[0]
 	done := "updated"
-	if t.Access.Create {
+	if t.Access != nil && t.Access.Create {
 		done = "created"
 	}
 	timing := ui.Dim.Render(fmt.Sprintf("%.1fs", took))

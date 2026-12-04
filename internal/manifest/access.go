@@ -78,3 +78,37 @@ type AccessApplicationDoc struct {
 
 // Decisions a policy can have.
 var Decisions = []string{"allow", "deny", "non_identity", "bypass"}
+
+// KindTunnel is a Tunnel's ingress (ADR-002). Tunnels are named by
+// metadata.name; cf-infra neither creates nor deletes them.
+const KindTunnel = "Tunnel"
+
+// Tunnel is the ingress of a Tunnel whose configuration Cloudflare holds
+// (config_src: cloudflare).
+type Tunnel struct {
+	APIVersion string         `yaml:"apiVersion"`
+	Kind       string         `yaml:"kind"`
+	Metadata   AccessMetadata `yaml:"metadata"`
+	Spec       TunnelSpec     `yaml:"spec"`
+}
+
+// TunnelSpec holds the fields cf-infra manages. Ingress is declared as a
+// whole, in order: the first rule that matches is used, and the last rule
+// matches everything.
+type TunnelSpec struct {
+	Ingress *[]IngressRule `yaml:"ingress"`
+}
+
+// IngressRule is one ingress rule. The last rule has neither hostname nor
+// path.
+type IngressRule struct {
+	Hostname *string `yaml:"hostname"`
+	Path     *string `yaml:"path"`
+	Service  string  `yaml:"service"`
+}
+
+// TunnelDoc is a Tunnel with where it was read from.
+type TunnelDoc struct {
+	Tunnel
+	Source Source
+}

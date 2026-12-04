@@ -31,3 +31,23 @@ func TestAccessValidate(t *testing.T) {
 		t.Errorf("an unknown rule type loads")
 	}
 }
+
+func TestTunnelValidate(t *testing.T) {
+	tun := "apiVersion: cf-infra/v1alpha1\nkind: Tunnel\nmetadata: { name: home }\nspec:\n"
+	for body, want := range map[string]string{
+		tun + "  ingress: []\n": "ingress is empty",
+		tun + "  ingress: [{ hostname: a.example.com, service: http://localhost:1 }]\n":                                "the last ingress rule must match everything",
+		tun + "  ingress: [{ service: http_status:404 }, { service: http_status:404 }]\n":                              "matches everything, so the rules after it",
+		tun + "  ingress: [{ hostname: A.example.com, service: http://x }, { service: http_status:404 }]\n":            "not a lowercase hostname",
+		tun + "  ingress: [{ hostname: a.example.com }, { service: http_status:404 }]\n":                               "has no service",
+		tun + "  ingress: [{ service: http_status:404 }]\n---\n" + tun + "  ingress: [{ service: http_status:404 }]\n": "is also written at",
+	} {
+		set, err := Load([]string{write(t, body)})
+		if err != nil {
+			t.Fatalf("%s: %v", body, err)
+		}
+		if errs, _ := Validate(set); len(errs) == 0 || !strings.Contains(errs.Error(), want) {
+			t.Errorf("%swant %q, got %v", body, want, errs)
+		}
+	}
+}

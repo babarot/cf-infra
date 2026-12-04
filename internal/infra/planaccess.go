@@ -11,6 +11,7 @@ import (
 	"github.com/babarot/cf-infra/internal/access"
 	"github.com/babarot/cf-infra/internal/manifest"
 	"github.com/babarot/cf-infra/internal/resolve"
+	"github.com/babarot/cf-infra/internal/tunnel"
 )
 
 // accountState is what plan reads of one account for its Access targets.
@@ -29,10 +30,10 @@ type accountState struct {
 
 // planAccess resolves the accounts of the Access targets, reads each
 // account once and plans its policies and applications.
-func (e *Engine) planAccess(ctx context.Context, res *PlanResult) error {
+func (e *Engine) planAccess(ctx context.Context, res *PlanResult, tunnels *tunnelCache) error {
 	var targets []*Target
 	for _, t := range res.Targets {
-		if t.policy != nil || t.app != nil {
+		if t.policy != nil || t.app != nil || t.tunnelDoc != nil {
 			targets = append(targets, t)
 		}
 	}
@@ -50,10 +51,13 @@ func (e *Engine) planAccess(ctx context.Context, res *PlanResult) error {
 	took := map[string]time.Duration{}
 	for _, t := range targets {
 		name := ""
-		if t.policy != nil {
+		switch {
+		case t.policy != nil:
 			name = t.policy.Metadata.Account
-		} else {
+		case t.app != nil:
 			name = t.app.Metadata.Account
+		default:
+			name = t.tunnelDoc.Metadata.Account
 		}
 		a, err := resolve.FindAccount(accounts, name)
 		if err != nil {
@@ -93,6 +97,10 @@ func (e *Engine) planAccess(ctx context.Context, res *PlanResult) error {
 			continue
 		}
 		st := states[t.account.ID]
+		if t.tunnelDoc != nil {
+			e.planTunnel(ctx, t, tunnels)
+			continue
+		}
 		if st.err != nil {
 			t.Err = st.err
 			continue
@@ -145,6 +153,13 @@ func (e *Engine) planAccess(ctx context.Context, res *PlanResult) error {
 // and service tokens when a policy is planned.
 func (e *Engine) readAccount(ctx context.Context, a resolve.Account, targets []*Target) *accountState {
 	st := &accountState{account: a, tokens: map[string]string{}, tokenNames: map[string]string{}}
+	needAccess := false
+	for _, t := range targets {
+		needAccess = needAccess || ((t.policy != nil || t.app != nil) && t.account.ID == a.ID)
+	}
+	if !needAccess {
+		return st
+	}
 	var err error
 	if st.policies, err = access.FetchPolicies(ctx, e.Client, a.ID); err != nil {
 		st.err = fmt.Errorf("access policies cannot be read: %s", describe(err))
@@ -263,10 +278,48 @@ func reach(p *Target, st *accountState, targets []*Target) []Reach {
 	return out
 }
 
-// linkZones makes each zone depend on the applications whose domain is in
-// it: a record must not expose a hostname before its application exists
-// (ADR-006).
+// linkZones draws the edges of ADR-006 that end at Tunnels and zones: a
+// Tunnel depends on the applications whose domain its ingress routes, and
+// a zone on the applications whose domain is in it and on the Tunnels that
+// route a hostname in it or that its records name. A route or a record
+// must not expose a hostname before its application exists.
 func linkZones(res *PlanResult) {
+	for _, tun := range res.Targets {
+		if tun.tunnelDoc == nil {
+			continue
+		}
+		hosts := ingressHosts(tun)
+		for _, a := range res.Targets {
+			if a.app == nil || (a.account.ID != "" && tun.account.ID != "" && a.account.ID != tun.account.ID) {
+				continue
+			}
+			domains := appDomains(a)
+			if len(domains) == 0 && a.Err != nil {
+				tun.deps = append(tun.deps, a)
+				continue
+			}
+			if anyMatch(hosts, domains, hostMatches) {
+				tun.deps = append(tun.deps, a)
+			}
+		}
+	}
+	for _, z := range res.Targets {
+		if z.Kind != manifest.KindZone || z.zone.ID == "" {
+			continue
+		}
+		for _, tun := range res.Targets {
+			if tun.tunnelDoc == nil || (tun.account.ID != "" && tun.account.ID != z.zone.AccountID) {
+				continue
+			}
+			named := false
+			for _, r := range z.doc.Spec.RecordList() {
+				named = named || (r.Tunnel != nil && *r.Tunnel == tun.Name)
+			}
+			if named || anyMatch(ingressHosts(tun), []string{z.zone.Name}, inZone) {
+				z.deps = append(z.deps, tun)
+			}
+		}
+	}
 	for _, z := range res.Targets {
 		if z.Kind != manifest.KindZone || z.zone.ID == "" {
 			continue
@@ -323,4 +376,76 @@ func propagate(res *PlanResult) {
 			}
 		}
 	}
+}
+
+// planTunnel resolves a Tunnel by name, reads its configuration and plans
+// its ingress. Only Tunnels whose ingress Cloudflare holds can be managed
+// (ADR-002).
+func (e *Engine) planTunnel(ctx context.Context, t *Target, tunnels *tunnelCache) {
+	list, err := tunnels.get(ctx, t.account.ID)
+	if err != nil {
+		t.Err = fmt.Errorf("tunnels cannot be listed: %s", describe(err))
+		return
+	}
+	tun, err := resolve.FindTunnel(list, t.Name)
+	if err != nil {
+		t.Err = err
+		return
+	}
+	if tun.ConfigSrc != "cloudflare" {
+		t.Err = fmt.Errorf("tunnel %s reads its ingress from a file on the machine that runs cloudflared (config_src: %s); cf-infra manages Tunnels whose ingress Cloudflare holds", t.Name, tun.ConfigSrc)
+		return
+	}
+	config, err := tunnel.Fetch(ctx, e.Client, t.account.ID, tun.ID)
+	if err != nil {
+		t.Err = fmt.Errorf("the Tunnel's configuration cannot be read: %s", describe(err))
+		return
+	}
+	t.Tunnel = tunnel.Build(t.Name, tun.ID, t.tunnelDoc.Spec, config)
+	if len(t.Tunnel.Errors) > 0 {
+		t.Err = fmt.Errorf("%s", strings.Join(t.Tunnel.Errors, "\n"))
+	}
+}
+
+// ingressHosts are the hostnames a Tunnel's manifest routes, "*." kept.
+func ingressHosts(t *Target) []string {
+	if t.tunnelDoc == nil || t.tunnelDoc.Spec.Ingress == nil {
+		return nil
+	}
+	var out []string
+	for _, r := range *t.tunnelDoc.Spec.Ingress {
+		if r.Hostname != nil {
+			out = append(out, *r.Hostname)
+		}
+	}
+	return out
+}
+
+// hostMatches reports whether an ingress hostname, perhaps a wildcard,
+// routes domain.
+func hostMatches(host, domain string) bool {
+	if host == domain {
+		return true
+	}
+	if rest, ok := strings.CutPrefix(host, "*."); ok {
+		return strings.HasSuffix(domain, "."+rest)
+	}
+	return false
+}
+
+// inZone reports whether a hostname, perhaps a wildcard, is in a zone.
+func inZone(host, zone string) bool {
+	host = strings.TrimPrefix(host, "*.")
+	return host == zone || strings.HasSuffix(host, "."+zone)
+}
+
+func anyMatch(as, bs []string, match func(a, b string) bool) bool {
+	for _, a := range as {
+		for _, b := range bs {
+			if match(a, b) {
+				return true
+			}
+		}
+	}
+	return false
 }
