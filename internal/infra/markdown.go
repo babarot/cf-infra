@@ -3,7 +3,6 @@ package infra
 import (
 	"encoding/json"
 	"fmt"
-	"html"
 	"io"
 	"strings"
 )
@@ -191,14 +190,22 @@ func code(s string) string { return "<code>" + cell(s) + "</code>" }
 // character reference, so the value shows as it is (a path /api/.*/x/.*
 // keeps its asterisks). Values are never cut, since the part cut could be
 // the one that matters (everyone: true at the end of a list).
-var markdownEscaper = strings.NewReplacer(
-	"|", "&#124;", "\\", "&#92;", "`", "&#96;", "*", "&#42;", "_", "&#95;",
-	"[", "&#91;", "]", "&#93;", "~", "&#126;", "!", "&#33;", "#", "&#35;",
-)
+// escaped are the characters cell writes as character references: HTML's
+// and Markdown's.
+const escaped = "&<>\"'|\\`*_[]~!#"
 
 func cell(s string) string {
-	s = html.EscapeString(s)
-	s = markdownEscaper.Replace(s)
+	var b strings.Builder
 	s = strings.ReplaceAll(s, "\r\n", "\n")
-	return strings.ReplaceAll(s, "\n", "<br>")
+	for _, r := range s {
+		switch {
+		case r == '\n':
+			b.WriteString("<br>")
+		case strings.ContainsRune(escaped, r):
+			fmt.Fprintf(&b, "&#%d;", r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }

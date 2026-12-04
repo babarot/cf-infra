@@ -2,6 +2,7 @@ package infra
 
 import (
 	"context"
+	"html"
 	"strings"
 	"testing"
 )
@@ -115,16 +116,20 @@ func TestDocumentPolicyReach(t *testing.T) {
 	}
 }
 
-// TestMarkdownEscapes checks that Markdown punctuation in a value is
-// written as character references, so it shows as it is.
+// TestMarkdownEscapes checks that HTML and Markdown characters in a value
+// are written once each as character references, so the value shows as it
+// is and two values never show the same.
 func TestMarkdownEscapes(t *testing.T) {
-	got := cell("/api/.*/admin/_x_ `a` [l](u) ~~s~~ \\ | <b>")
-	for _, c := range []string{"*", "_", "`", "[", "]", "~", "\\", "|", "<"} {
-		if strings.Contains(got, c) {
-			t.Errorf("%q is left in %s", c, got)
+	for _, v := range []string{"/api/.*/admin/_x_ `a` [l](u) ~~s~~ \\ | <b> #1 !x", `"value"`, "&#34;value&#34;", "it's &amp;"} {
+		got := cell(v)
+		if strings.ContainsAny(strings.ReplaceAll(got, "&#", ""), "*_`[]~\\|<>\"'!") {
+			t.Errorf("%q: a character is left in %s", v, got)
+		}
+		if back := html.UnescapeString(got); back != v {
+			t.Errorf("%q reads back as %q", v, back)
 		}
 	}
-	if html := strings.NewReplacer("&#42;", "*", "&#95;", "_", "&#96;", "`", "&#91;", "[", "&#93;", "]", "&#126;", "~", "&#92;", "\\", "&#124;", "|", "&lt;", "<", "&gt;", ">", "&#33;", "!", "&#35;", "#").Replace(got); html != "/api/.*/admin/_x_ `a` [l](u) ~~s~~ \\ | <b>" {
-		t.Errorf("reads back as %q", html)
+	if cell(`"value"`) == cell("&#34;value&#34;") {
+		t.Error("two values show the same")
 	}
 }
