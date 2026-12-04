@@ -179,3 +179,23 @@ func TestImportCases(t *testing.T) {
 		})
 	}
 }
+
+// TestImportSameZoneInTwoAccounts checks that a zone name in two accounts
+// is written once per account, with the account.
+func TestImportSameZoneInTwoAccounts(t *testing.T) {
+	w := newWorld(t)
+	w.fake().AddZone(w.fakeZone().Name, "other")
+	res := w.importAll()
+	if len(res.Errors) > 0 {
+		t.Fatalf("import: %v\n%s", res.Errors, w.out.String())
+	}
+	for _, p := range []string{"zones/acme/example.com.yaml", "zones/other/example.com.yaml"} {
+		if f := w.file(p); !strings.Contains(f, "account:") {
+			t.Errorf("%s has no account:\n%s", p, f)
+		}
+	}
+	w.out.Reset()
+	if plan := w.plan(); len(plan.Changed()) > 0 || len(plan.Failed()) > 0 {
+		t.Errorf("the plan of what import wrote is not empty:\n%s", w.out.String())
+	}
+}

@@ -73,8 +73,13 @@ func (im *Importer) Build(ctx context.Context, targets []Target) ([]File, []*Err
 	im.tunnels = map[string][]resolve.Tunnel{}
 	all := len(targets) == 0
 	if all {
+		// One target per name: zone() writes every account's zone of it.
+		seen := map[string]bool{}
 		for _, z := range im.zones {
-			targets = append(targets, Target{Kind: "zone", Name: z.Name})
+			if !seen[z.Name] {
+				seen[z.Name] = true
+				targets = append(targets, Target{Kind: "zone", Name: z.Name})
+			}
 		}
 		targets = append(targets, Target{Kind: "access"})
 	}
