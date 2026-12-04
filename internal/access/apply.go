@@ -21,20 +21,26 @@ func ApplyPolicy(ctx context.Context, c *cf.Client, accountID string, p *Plan) (
 // ApplyApp creates or updates an application. ids maps policy names to IDs,
 // including policies created earlier in the same apply.
 func ApplyApp(ctx context.Context, c *cf.Client, accountID string, p *Plan, ids map[string]string) write.Outcome {
-	var fill func(map[string]any) error
-	if p.PolicyNames != nil {
-		fill = func(body map[string]any) error {
-			refs := make([]any, len(p.PolicyNames))
-			for i, n := range p.PolicyNames {
-				id, ok := ids[n]
-				if !ok {
-					return fmt.Errorf("policy %s has no ID", n)
-				}
-				refs[i] = map[string]any{"id": id, "precedence": float64(i + 1)}
-			}
-			body["policies"] = refs
+	// The object read just before sending is checked again: a list may
+	// leave out fields (scim_config) that a read of one object returns,
+	// and the pre-send compare looks only at fields both reads have.
+	fill := func(body map[string]any) error {
+		if msg := unmanageable(p.Name, body); msg != "" {
+			return fmt.Errorf("%s; nothing was sent", msg)
+		}
+		if p.PolicyNames == nil {
 			return nil
 		}
+		refs := make([]any, len(p.PolicyNames))
+		for i, n := range p.PolicyNames {
+			id, ok := ids[n]
+			if !ok {
+				return fmt.Errorf("policy %s has no ID", n)
+			}
+			refs[i] = map[string]any{"id": id, "precedence": float64(i + 1)}
+		}
+		body["policies"] = refs
+		return nil
 	}
 	out, _ := apply(ctx, c, appsPath(accountID), p, fill)
 	return out

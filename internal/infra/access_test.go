@@ -454,3 +454,21 @@ func TestAccessDomainChangeKeepsDestinationFields(t *testing.T) {
 		t.Errorf("want wiki left out:\n%s", w.out.String())
 	}
 }
+
+// TestAccessSCIMAfterPlan checks that SCIM found only by the read just
+// before sending still stops the write.
+func TestAccessSCIMAfterPlan(t *testing.T) {
+	w := newWorld(t)
+	fake := w.fake()
+	id := fake.AddApp(account, map[string]any{"name": "wiki", "domain": "wiki.example.com", "session_duration": "24h"})
+	w.accessManifest(appDoc("wiki", "  session_duration: 1h\n"))
+	res := w.plan()
+	fake.SetAppField(account, id, "scim_config", map[string]any{"enabled": true})
+	results, err := w.engine().Apply(context.Background(), res)
+	if err == nil || stoppedWith(results[0]) != write.Failed || !strings.Contains(w.out.String(), "has SCIM provisioning") {
+		t.Fatalf("want wiki failed without a write: %v\n%s", err, w.out.String())
+	}
+	if len(fake.Writes()) != 0 {
+		t.Errorf("sent: %v", fake.Writes())
+	}
+}

@@ -276,15 +276,8 @@ func BuildApp(in AppInput) *Plan {
 
 	r := found[0]
 	p.ID, p.Before = r.ID, r.Raw
-	// Only self-hosted applications were measured, and other types hold
-	// values the API does not read back (a SaaS secret), which sending the
-	// object back would break. So would SCIM provisioning's credentials.
-	if t, _ := r.Raw["type"].(string); t != "self_hosted" {
-		p.Errors = append(p.Errors, fmt.Sprintf("application %s is of type %s; cf-infra manages self-hosted applications", in.Name, t))
-		return p
-	}
-	if r.Raw["scim_config"] != nil {
-		p.Errors = append(p.Errors, fmt.Sprintf("application %s has SCIM provisioning, whose credentials cf-infra cannot send back", in.Name))
+	if msg := unmanageable(in.Name, r.Raw); msg != "" {
+		p.Errors = append(p.Errors, msg)
 		return p
 	}
 	if s.Domain != nil {
@@ -419,4 +412,18 @@ func hostnames(raw map[string]any) []string {
 		}
 	}
 	return out
+}
+
+// unmanageable says why cf-infra cannot send an application back, or "".
+// Only self-hosted applications were measured, and other types hold values
+// the API does not read back (a SaaS secret), which sending the object
+// back would break. So would SCIM provisioning's credentials.
+func unmanageable(name string, raw map[string]any) string {
+	if t, _ := raw["type"].(string); t != "self_hosted" {
+		return fmt.Sprintf("application %s is of type %s; cf-infra manages self-hosted applications", name, t)
+	}
+	if raw["scim_config"] != nil {
+		return fmt.Sprintf("application %s has SCIM provisioning, whose credentials cf-infra cannot send back", name)
+	}
+	return ""
 }
