@@ -1,0 +1,503 @@
+// Package cffake is a fake Cloudflare API served over HTTP, for tests.
+//
+// It holds state in the API's JSON shapes and reproduces the API behavior
+// cf-infra depends on, as measured against the real API. It does not import cf-infra's rules (normalization,
+// conflict checks, Predict): sharing them would let a wrong belief pass in
+// both places (ADR-005). Requests it does not know are recorded, and tests
+// check that there were none.
+package cffake
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// Fake is the fake API.
+type Fake struct {
+	mu       sync.Mutex
+	zones    []*Zone
+	tunnels  map[string][]Tunnel // by account ID
+	nextID   int
+	unknown  []string
+	requests []string
+	// BatchHook, when set, answers a batch request before the fake runs it:
+	// a non-zero status is returned as is with code, and the batch is not
+	// applied. applyFirst runs the batch first and then fails, as a server
+	// that applied the batch and lost the response would.
+	BatchHook func() (status, code int, applyFirst bool)
+
+	server *httptest.Server
+}
+
+// Zone is a zone and its records.
+type Zone struct {
+	ID          string
+	Name        string
+	AccountID   string
+	AccountName string
+	Plan        string
+	Records     []Record
+
+	// staleTotal is the total_count the records list reports after a
+	// write: the count before it. The real API reports a count that lags
+	// the records by seconds; the fake keeps it
+	// stale until the next write, so code that trusts it fails here too.
+	staleTotal *int
+}
+
+// Record is a DNS record as the API stores it.
+type Record struct {
+	ID       string  `json:"id"`
+	Type     string  `json:"type"`
+	Name     string  `json:"name"`
+	Content  string  `json:"content"`
+	TTL      int     `json:"ttl"`
+	Proxied  bool    `json:"proxied"`
+	Comment  *string `json:"comment"`
+	Priority *int    `json:"priority,omitempty"`
+	Meta     Meta    `json:"meta"`
+}
+
+// Meta is a record's meta.
+type Meta struct {
+	ReadOnly bool `json:"read_only,omitempty"`
+}
+
+// Tunnel is a Tunnel.
+type Tunnel struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	ConfigSrc string `json:"config_src"`
+}
+
+// New starts a fake. It is closed when the test ends, and the test fails
+// if any request was unknown.
+func New(t testing.TB) *Fake {
+	f := &Fake{tunnels: map[string][]Tunnel{}}
+	f.server = httptest.NewServer(http.HandlerFunc(f.serve))
+	t.Cleanup(func() {
+		f.server.Close()
+		if u := f.Unknown(); len(u) > 0 {
+			t.Errorf("the fake got requests it does not know: %v", u)
+		}
+	})
+	return f
+}
+
+// URL is the base URL to point the client at.
+func (f *Fake) URL() string { return f.server.URL + "/" }
+
+// AddZone adds a zone and returns it.
+func (f *Fake) AddZone(name, accountName string) *Zone {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	z := &Zone{ID: f.id("zone"), Name: name, AccountID: "acc-" + accountName, AccountName: accountName, Plan: "free"}
+	f.zones = append(f.zones, z)
+	return z
+}
+
+// AddTunnel adds a Tunnel to an account.
+func (f *Fake) AddTunnel(accountID, name string) Tunnel {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	t := Tunnel{ID: f.id("tunnel"), Name: name, ConfigSrc: "cloudflare"}
+	f.tunnels[accountID] = append(f.tunnels[accountID], t)
+	return t
+}
+
+// AddRecord stores r in the zone as given (no normalization) and returns
+// its ID.
+func (f *Fake) AddRecord(z *Zone, r Record) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if r.ID == "" {
+		r.ID = f.id("rec")
+	}
+	if r.TTL == 0 {
+		r.TTL = 1
+	}
+	z.Records = append(z.Records, r)
+	return r.ID
+}
+
+// Records returns a copy of the zone's records, sorted by type, name and
+// content.
+func (f *Fake) Records(z *Zone) []Record {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := append([]Record(nil), z.Records...)
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.Type != b.Type {
+			return a.Type < b.Type
+		}
+		if a.Name != b.Name {
+			return a.Name < b.Name
+		}
+		return a.Content < b.Content
+	})
+	return out
+}
+
+// Unknown returns the requests the fake did not know.
+func (f *Fake) Unknown() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.unknown...)
+}
+
+// Writes returns the write requests the fake received, as "METHOD path".
+func (f *Fake) Writes() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.requests...)
+}
+
+func (f *Fake) id(prefix string) string {
+	f.nextID++
+	return fmt.Sprintf("%s%04d", prefix, f.nextID)
+}
+
+func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	if r.Method != http.MethodGet {
+		f.requests = append(f.requests, r.Method+" "+r.URL.Path)
+	}
+	switch {
+	case r.Method == http.MethodGet && len(parts) == 1 && parts[0] == "zones":
+		var items []any
+		for _, z := range f.zones {
+			items = append(items, map[string]any{
+				"id": z.ID, "name": z.Name, "status": "active",
+				"account": map[string]any{"id": z.AccountID, "name": z.AccountName},
+				"plan":    map[string]any{"legacy_id": z.Plan},
+			})
+		}
+		page(w, r, items, len(items))
+	case len(parts) == 3 && parts[0] == "zones" && parts[2] == "dns_records" && r.Method == http.MethodGet:
+		z := f.zone(parts[1])
+		if z == nil {
+			fail(w, http.StatusNotFound, 7003, "Could not route to /zones/"+parts[1])
+			return
+		}
+		var items []any
+		for _, rec := range z.Records {
+			items = append(items, rec)
+		}
+		total := len(items)
+		if z.staleTotal != nil {
+			total = *z.staleTotal
+		}
+		page(w, r, items, total)
+	case len(parts) == 4 && parts[0] == "zones" && parts[2] == "dns_records" && parts[3] == "batch" && r.Method == http.MethodPost:
+		z := f.zone(parts[1])
+		if z == nil {
+			fail(w, http.StatusNotFound, 7003, "Could not route to /zones/"+parts[1])
+			return
+		}
+		f.batch(w, r, z)
+	case len(parts) == 3 && parts[0] == "accounts" && parts[2] == "cfd_tunnel" && r.Method == http.MethodGet:
+		var items []any
+		for _, t := range f.tunnels[parts[1]] {
+			items = append(items, t)
+		}
+		page(w, r, items, len(items))
+	default:
+		f.unknown = append(f.unknown, r.Method+" "+r.URL.String())
+		fail(w, http.StatusNotFound, 7000, "No route for that URI")
+	}
+}
+
+func (f *Fake) zone(id string) *Zone {
+	for _, z := range f.zones {
+		if z.ID == id {
+			return z
+		}
+	}
+	return nil
+}
+
+// page answers a list request with one page of items. total is what
+// result_info reports as total_count; the DNS records list passes a stale
+// one, as the real API does right after a write.
+func page(w http.ResponseWriter, r *http.Request, items []any, total int) {
+	p, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	per, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+	if p < 1 {
+		p = 1
+	}
+	if per < 1 {
+		per = 20
+	}
+	start := min((p-1)*per, len(items))
+	end := min(start+per, len(items))
+	pageItems := items[start:end]
+	if pageItems == nil {
+		pageItems = []any{}
+	}
+	pages := (total + per - 1) / per
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success": true, "errors": []any{}, "messages": []any{},
+		"result": pageItems,
+		"result_info": map[string]any{
+			"page": p, "per_page": per, "count": len(pageItems),
+			"total_count": total, "total_pages": pages,
+		},
+	})
+}
+
+func fail(w http.ResponseWriter, status, code int, msg string) {
+	writeJSON(w, status, map[string]any{
+		"success": false, "messages": []any{}, "result": nil,
+		"errors": []any{map[string]any{"code": code, "message": msg}},
+	})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+// ---- DNS batch ----
+
+type fields struct {
+	ID       string  `json:"id"`
+	Type     *string `json:"type"`
+	Name     *string `json:"name"`
+	Content  *string `json:"content"`
+	TTL      *int    `json:"ttl"`
+	Proxied  *bool   `json:"proxied"`
+	Comment  *string `json:"comment"`
+	Priority *int    `json:"priority"`
+}
+
+type batchReq struct {
+	Deletes []fields `json:"deletes"`
+	Patches []fields `json:"patches"`
+	Posts   []fields `json:"posts"`
+	Puts    []fields `json:"puts"`
+}
+
+type apiErr struct {
+	status, code int
+	msg          string
+}
+
+// batchLimit is the most operations one batch accepts.
+const batchLimit = 200
+
+func (f *Fake) batch(w http.ResponseWriter, r *http.Request, z *Zone) {
+	body, _ := io.ReadAll(r.Body)
+	var req batchReq
+	dec := json.NewDecoder(strings.NewReader(string(body)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		fail(w, http.StatusBadRequest, 1004, "invalid batch body: "+err.Error())
+		return
+	}
+	applyFirst := false
+	if f.BatchHook != nil {
+		status, code, first := f.BatchHook()
+		if status != 0 && !first {
+			fail(w, status, code, "injected failure")
+			return
+		}
+		applyFirst = first && status != 0
+		if applyFirst {
+			defer fail(w, status, code, "injected failure after applying")
+		}
+	}
+	if len(req.Puts) > 0 {
+		f.unknown = append(f.unknown, "batch puts are not used by cf-infra")
+	}
+	if n := len(req.Deletes) + len(req.Patches) + len(req.Posts) + len(req.Puts); n > batchLimit {
+		fail(w, http.StatusBadRequest, 1057, fmt.Sprintf("batch has %d operations, the limit is %d", n, batchLimit))
+		return
+	}
+	// The batch runs on a copy, and is stored only if every operation and
+	// the resulting state are valid: a batch is atomic.
+	state := append([]Record(nil), z.Records...)
+	var res struct {
+		Deletes []Record `json:"deletes"`
+		Patches []Record `json:"patches"`
+		Posts   []Record `json:"posts"`
+	}
+	find := func(id string) int {
+		for i, rec := range state {
+			if rec.ID == id {
+				return i
+			}
+		}
+		return -1
+	}
+	reject := func(e apiErr) {
+		if !applyFirst {
+			fail(w, e.status, e.code, e.msg)
+		}
+	}
+	for _, d := range req.Deletes {
+		i := find(d.ID)
+		if i < 0 {
+			reject(apiErr{http.StatusBadRequest, 81044, "Record does not exist."})
+			return
+		}
+		res.Deletes = append(res.Deletes, state[i])
+		state = append(state[:i], state[i+1:]...)
+	}
+	for _, p := range req.Patches {
+		i := find(p.ID)
+		if i < 0 {
+			reject(apiErr{http.StatusBadRequest, 81044, "Record does not exist."})
+			return
+		}
+		rec, e := update(z, state[i], p)
+		if e != nil {
+			reject(*e)
+			return
+		}
+		state[i] = rec
+		res.Patches = append(res.Patches, rec)
+	}
+	for _, p := range req.Posts {
+		if p.Type == nil || p.Name == nil || p.Content == nil {
+			reject(apiErr{http.StatusBadRequest, 9000, "type, name and content are required"})
+			return
+		}
+		rec, e := update(z, Record{ID: f.id("rec"), Type: *p.Type, TTL: 1}, p)
+		if e != nil {
+			reject(*e)
+			return
+		}
+		state = append(state, rec)
+		res.Posts = append(res.Posts, rec)
+	}
+	if e := checkState(state); e != nil {
+		reject(*e)
+		return
+	}
+	before := len(z.Records)
+	z.staleTotal = &before
+	z.Records = state
+	if !applyFirst {
+		writeJSON(w, http.StatusOK, map[string]any{"success": true, "errors": []any{}, "messages": []any{}, "result": res})
+	}
+}
+
+// update applies the fields of a patch or post to rec, the way the API
+// stores them.
+func update(z *Zone, rec Record, p fields) (Record, *apiErr) {
+	if p.Type != nil && *p.Type != rec.Type {
+		return rec, &apiErr{http.StatusBadRequest, 9000, "changing a record's type is not supported by the fake"}
+	}
+	if rec.Meta.ReadOnly {
+		return rec, &apiErr{http.StatusBadRequest, 9000, "the record is read only"}
+	}
+	if p.Name != nil {
+		rec.Name = storedName(z.Name, *p.Name)
+	}
+	if p.Content != nil {
+		c, ok := storedContent(rec.Type, *p.Content)
+		if !ok {
+			return rec, &apiErr{http.StatusBadRequest, 9005, "Content for " + rec.Type + " record is invalid."}
+		}
+		rec.Content = c
+	}
+	if p.TTL != nil {
+		rec.TTL = *p.TTL
+	}
+	if p.Proxied != nil {
+		rec.Proxied = *p.Proxied
+	}
+	if p.Comment != nil {
+		c := *p.Comment
+		rec.Comment = &c
+	}
+	if p.Priority != nil {
+		v := *p.Priority
+		rec.Priority = &v
+	}
+	if rec.Type == "MX" && rec.Priority == nil {
+		return rec, &apiErr{http.StatusBadRequest, 9000, "MX records need a priority"}
+	}
+	// A proxied record's TTL is stored as automatic, whatever is sent,
+	// without an error.
+	if rec.Proxied {
+		rec.TTL = 1
+	}
+	return rec, nil
+}
+
+// storedName: lowercase, no trailing dot, relative names completed with the
+// zone.
+func storedName(zone, name string) string {
+	n := strings.TrimSuffix(strings.ToLower(name), ".")
+	if n == "@" || n == zone {
+		return zone
+	}
+	if strings.HasSuffix(n, "."+zone) {
+		return n
+	}
+	return n + "." + zone
+}
+
+// storedContent: IP addresses checked and IPv6 compressed, hostnames
+// lowercase without a trailing dot, TXT as sent.
+func storedContent(t, c string) (string, bool) {
+	switch t {
+	case "A", "AAAA":
+		a, err := netip.ParseAddr(c)
+		if err != nil || (t == "A") != a.Is4() {
+			return "", false
+		}
+		return a.String(), true
+	case "CNAME", "MX", "NS":
+		return strings.TrimSuffix(strings.ToLower(c), "."), c != ""
+	}
+	return c, true
+}
+
+// checkState rejects what the API rejects in the state a batch produces: a
+// CNAME beside an A, AAAA or another CNAME (81053, 81054), and an identical
+// record (81058).
+func checkState(state []Record) *apiErr {
+	byName := map[string][]Record{}
+	for _, r := range state {
+		byName[r.Name] = append(byName[r.Name], r)
+	}
+	for name, rs := range byName {
+		seen := map[string]bool{}
+		cname, other := 0, false
+		for _, r := range rs {
+			key := r.Type + "\x00" + r.Content
+			if r.Priority != nil {
+				key += "\x00" + strconv.Itoa(*r.Priority)
+			}
+			if seen[key] {
+				return &apiErr{http.StatusBadRequest, 81058, "An identical record already exists."}
+			}
+			seen[key] = true
+			switch r.Type {
+			case "CNAME":
+				cname++
+			case "A", "AAAA":
+				other = true
+			}
+		}
+		if cname > 1 || (cname == 1 && other) {
+			return &apiErr{http.StatusBadRequest, 81053, "An A, AAAA, or CNAME record with that host already exists: " + name}
+		}
+	}
+	return nil
+}
