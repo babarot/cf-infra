@@ -168,3 +168,18 @@ func TestValidateReviewCases(t *testing.T) {
 		t.Errorf("records: [] is written: %v", errs)
 	}
 }
+
+func TestRecordsWrittenThroughAnAlias(t *testing.T) {
+	// Anchors do not cross documents; an empty ignore list is the one
+	// sequence before spec a Zone can anchor.
+	set, err := Load([]string{write(t, head+"reconcile:\n  records: authoritative\nignore: &none []\nspec:\n  records: *none\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !set.Zones[0].HasRecords {
+		t.Errorf("records written through an alias are written")
+	}
+	if errs, _ := Validate(set); len(errs) > 0 {
+		t.Errorf("got %v", errs)
+	}
+}
