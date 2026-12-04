@@ -80,8 +80,27 @@ func (im *Importer) oneZone(ctx context.Context, z resolve.Zone, ambiguous bool)
 	// Records.
 	tunnels, tunnelErr := im.tunnelList(ctx, z.AccountID)
 	readOnly, unsupported := 0, 0
+	// A set with a value a manifest cannot hold is left out whole: leaving
+	// out one value of a set written whole would delete it.
+	type setKey struct{ typ, name string }
+	bad := map[setKey]string{}
+	for _, r := range records {
+		if r.ReadOnly || !manifest.SupportedType(r.Type) {
+			continue
+		}
+		if _, err := manifest.Content(r.Type, r.Content); err != nil {
+			bad[setKey{r.Type, r.Name}] = err.Error()
+		}
+	}
+	for k, why := range bad {
+		left = append(left, fmt.Sprintf("%s %s is not written: %s", k.typ, manifest.RelativeName(z.Name, k.name), why))
+	}
+	sort.Strings(left)
 	var lines []recordLine
 	for _, r := range records {
+		if _, ok := bad[setKey{r.Type, r.Name}]; ok {
+			continue
+		}
 		switch {
 		case r.ReadOnly:
 			readOnly++
@@ -150,6 +169,12 @@ type recordLine struct {
 // zone's account is written as tunnel: <name>.
 func (im *Importer) record(z resolve.Zone, r dns.Record, tunnels []resolve.Tunnel, tunnelErr error) (recordLine, string) {
 	name := manifest.RelativeName(z.Name, r.Name)
+	// A relative name that reads back as another name (www.example.com
+	// in example.com, stored as www.example.com.example.com) is written
+	// whole.
+	if back, err := manifest.FQDN(z.Name, name); err != nil || back != r.Name {
+		name = r.Name
+	}
 	fields := []string{"name: " + quote(name), "type: " + r.Type}
 	note := ""
 	content := "content: " + quote(r.Content)

@@ -150,6 +150,14 @@ func TestImportCases(t *testing.T) {
 			w.fake().AddApp(account, map[string]any{"name": "wiki", "domain": "a.example.com"})
 			w.fake().AddApp(account, map[string]any{"name": "wiki", "domain": "b.example.com"})
 		}, "access.yaml", "AccessApplication wiki is not written: 2 applications have that name"},
+		{"name that reads back as another", func(w *world) {
+			w.fake().AddRecord(w.fakeZone(), cffake.Record{Type: "A", Name: "www.example.com.example.com", Content: "192.0.2.1", TTL: 1})
+			w.fake().AddRecord(w.fakeZone(), cffake.Record{Type: "A", Name: "www.example.com", Content: "192.0.2.2", TTL: 1})
+		}, "zones/example.com.yaml", "name: www.example.com.example.com"},
+		{"null MX", func(w *world) {
+			zero := 0
+			w.fake().AddRecord(w.fakeZone(), cffake.Record{Type: "MX", Name: "example.com", Content: ".", TTL: 1, Priority: &zero})
+		}, "zones/example.com.yaml", "MX @ is not written"},
 		{"tunnel without configuration", func(w *world) {
 			w.fake().AddTunnel(account, "new")
 		}, "tunnels/new.yaml", "the Tunnel has no ingress yet"},

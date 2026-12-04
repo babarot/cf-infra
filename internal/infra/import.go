@@ -31,6 +31,13 @@ func (e *Engine) Import(ctx context.Context, dir string, targets []importer.Targ
 		}
 		return nil, err
 	}
+	seen := map[string]bool{}
+	for _, f := range files {
+		if seen[f.Path] {
+			return nil, fmt.Errorf("import would write %s twice; import the targets one at a time", f.Path)
+		}
+		seen[f.Path] = true
+	}
 	var exist []string
 	for _, f := range files {
 		p := filepath.Join(dir, f.Path)
@@ -49,8 +56,17 @@ func (e *Engine) Import(ctx context.Context, dir string, targets []importer.Targ
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			return nil, err
 		}
-		if err := os.WriteFile(p, f.Body, 0o644); err != nil {
+		// O_EXCL: a file made since the check is not overwritten.
+		out, err := os.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err != nil {
 			return nil, err
+		}
+		_, werr := out.Write(f.Body)
+		if cerr := out.Close(); werr == nil {
+			werr = cerr
+		}
+		if werr != nil {
+			return nil, werr
 		}
 		e.Printer.Progress(fmt.Sprintf("  %s %s  %s", ui.Icon(ui.IconAdd), p, ui.Dim.Render(f.Summary)))
 		for _, l := range f.Left {
