@@ -25,7 +25,11 @@ gh-infra solved the same problem for GitHub by keeping no state: every `plan` re
 
 ## Alternatives
 
-- A state file, as Terraform keeps. Rejected: it is the overhead cf-infra exists to avoid, and the live state is small enough to read on every run.
+- The Terraform provider, or a state file as Terraform keeps. Rejected. The provider can express everything cf-infra manages, so the reasons are about what it assumes, not what it can do:
+  - It owns every attribute of a resource it manages. A change made in the dashboard shows up as drift and the next `apply` reverts it, unless `lifecycle.ignore_changes` names the attribute. cf-infra is meant for accounts where the dashboard stays in use, so it owns only what a manifest writes (principle 2).
+  - A Tunnel's configuration is one resource with the whole ingress. A rule's field the configuration does not write, such as `originRequest`, is sent without it and removed by the API's `PUT`. cf-infra matches rules and sends back what it does not model (ADR-005).
+  - A state file needs a backend, locking and protection for the secrets it holds, which is the overhead cf-infra exists to avoid for a handful of zones. The live state is small enough to read on every run.
+  - The provider's resources change with its major versions (v5, generated from the API schema, renamed most of them), and a manifest written for one version has to be migrated.
 - Deletion markers in the manifest (`field: null`). Rejected for the reason gh-infra recorded when it dropped them, twice, before merge: a marker expresses only deleting a whole collection, and leaves open how a collection is reconciled. An explicit, narrow declaration of what a written entry replaces (a CNAME's `replaces: [A, AAAA]`, ADR-003) is not such a marker: it names the sets to delete next to what takes their place.
 
 ## Consequences
