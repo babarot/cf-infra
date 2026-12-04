@@ -313,7 +313,7 @@ func linkZones(res *PlanResult) {
 			}
 			named := false
 			for _, r := range z.doc.Spec.RecordList() {
-				named = named || (r.Tunnel != nil && *r.Tunnel == tun.Name)
+				named = named || (r.Tunnel != nil && *r.Tunnel == tun.Name) || namesTunnel(r.Content, tun)
 			}
 			if named || anyMatch(ingressHosts(tun), []string{z.zone.Name}, inZone) {
 				z.deps = append(z.deps, tun)
@@ -449,8 +449,26 @@ func hostMatches(a, b string) bool {
 	return false
 }
 
-// inZone reports whether a hostname, perhaps a wildcard, is in a zone.
+// namesTunnel reports whether a record's content is a Tunnel's address
+// written out (<id>.cfargotunnel.com). When the Tunnel's ID is unknown,
+// because its plan failed, any such address counts.
+func namesTunnel(content *string, tun *Target) bool {
+	if content == nil {
+		return false
+	}
+	id, ok := strings.CutSuffix(strings.TrimSuffix(strings.ToLower(*content), "."), ".cfargotunnel.com")
+	if !ok {
+		return false
+	}
+	return tun.Tunnel == nil || tun.Tunnel.ID == "" || id == tun.Tunnel.ID
+}
+
+// inZone reports whether a hostname, perhaps a wildcard, is in a zone. A
+// rule without a hostname ("*") routes every zone.
 func inZone(host, zone string) bool {
+	if host == "*" {
+		return true
+	}
 	host = strings.TrimPrefix(host, "*.")
 	return host == zone || strings.HasSuffix(host, "."+zone)
 }

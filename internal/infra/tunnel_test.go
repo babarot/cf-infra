@@ -222,3 +222,28 @@ func TestTunnelDependencyPatterns(t *testing.T) {
 		})
 	}
 }
+
+// TestTunnelZoneEdges checks that a zone waits for a Tunnel whose ingress
+// routes every hostname, and for one its records name by address.
+func TestTunnelZoneEdges(t *testing.T) {
+	for _, tc := range []struct{ name, ingress, record string }{
+		{"catch-all to a service", "    - { service: http://localhost:3000 }\n", "    - { name: www, type: CNAME, content: origin.example.net }\n"},
+		{"address written out", "    - { hostname: a.example.org, service: http://localhost:1 }\n    - { service: http_status:404 }\n", "    - { name: www, type: CNAME, content: TUNNEL.cfargotunnel.com, proxied: true }\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			tun := w.fake().AddTunnel(account, "home")
+			w.accessManifest(tunnelDoc("home", tc.ingress))
+			w.manifest(header("spec:\n  records:\n" + strings.ReplaceAll(tc.record, "TUNNEL", tun.ID)))
+			res := w.plan()
+			for _, z := range res.Targets {
+				if z.Kind != "Zone" {
+					continue
+				}
+				if len(z.deps) != 1 || z.deps[0].Kind != "Tunnel" {
+					t.Errorf("the zone does not depend on the Tunnel:\n%s", w.out.String())
+				}
+			}
+		})
+	}
+}
