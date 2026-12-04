@@ -1,0 +1,41 @@
+# Tasks for developing cf-infra: mise tasks lists them, mise run <task> runs one.
+# Go comes from wherever you have it (go.mod sets the minimum), the other
+# tools from [tools] below.
+
+[tools]
+golangci-lint = "2.15.0"
+
+[tasks.build]
+description = "Build ./cf-infra"
+run = 'go build -ldflags "$(scripts/ldflags.sh)" -trimpath -o cf-infra ./cmd/cf-infra/'
+
+[tasks.install]
+description = "Install cf-infra into $GOBIN (or $GOPATH/bin)"
+run = 'go install -ldflags "$(scripts/ldflags.sh)" ./cmd/cf-infra/'
+
+[tasks.clean]
+description = "Remove ./cf-infra and coverage.out"
+run = "rm -f cf-infra coverage.out"
+
+[tasks.test]
+description = "Check formatting, and run the Go tests with the race detector, writing coverage.out"
+run = '''
+test -z "$(gofmt -l .)" || { gofmt -l .; echo "gofmt: the files above are not formatted"; exit 1; }
+go test -race ./... -coverprofile=coverage.out -covermode=atomic
+'''
+
+[tasks."test:live"]
+description = "Run the plan and apply tests against a real test zone: CFINFRA_LIVE_ZONE=cf-infra-... CFINFRA_LIVE_TOKEN_FILE=... mise run test:live"
+run = "go test -tags live -count=1 ./internal/infra"
+
+[tasks.lint]
+description = "Run golangci-lint, and check that go.mod and go.sum are tidy"
+run = '''
+golangci-lint run ./...
+golangci-lint run --build-tags live ./...
+go mod tidy -diff
+'''
+
+[tasks.vuln]
+description = "Check the dependencies and the standard library for known vulnerabilities"
+run = "go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./..."
