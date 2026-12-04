@@ -26,7 +26,7 @@ gh-infra solved the same problem for GitHub by keeping no state: every `plan` re
 ## Alternatives
 
 - A state file, as Terraform keeps. Rejected: it is the overhead cf-infra exists to avoid, and the live state is small enough to read on every run.
-- Deletion markers in the manifest (`field: null`). Rejected for the reason gh-infra recorded when it dropped them, twice, before merge: a marker expresses only deleting a whole collection, and leaves open how a collection is reconciled.
+- Deletion markers in the manifest (`field: null`). Rejected for the reason gh-infra recorded when it dropped them, twice, before merge: a marker expresses only deleting a whole collection, and leaves open how a collection is reconciled. An explicit, narrow declaration of what a written entry replaces (a CNAME's `replaces: [A, AAAA]`, ADR-003) is not such a marker: it names the sets to delete next to what takes their place.
 
 ## Consequences
 

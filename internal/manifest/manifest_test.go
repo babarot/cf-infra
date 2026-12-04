@@ -145,10 +145,10 @@ func TestIgnoreRuleMatches(t *testing.T) {
 
 func TestValidateReviewCases(t *testing.T) {
 	cases := map[string]string{
-		"reconcile:\n  records: authoritative\n":                                                                                    "spec.records is not written",
-		"reconcile:\n  records: authoritative\nspec:\n  records:\n":                                                                 "spec.records is not written",
-		"ignore:\n  - { name: \"[abc\" }\nspec:\n  records: []\n":                                                                   "not a valid pattern",
-		"ignore:\n  - { name: \"_acme*\", type: TXT }\nspec:\n  records:\n    - { name: _acme-challenge, type: TXT, content: x }\n": "a record cannot be both",
+		"reconcile:\n  records: authoritative\n":                                                                                                  "spec.records is not written",
+		"reconcile:\n  records: authoritative\nspec:\n  records:\n":                                                                               "spec.records is not written",
+		"ignore:\n  records:\n    - { name: \"[abc\" }\nspec:\n  records: []\n":                                                                   "not a valid pattern",
+		"ignore:\n  records:\n    - { name: \"_acme*\", type: TXT }\nspec:\n  records:\n    - { name: _acme-challenge, type: TXT, content: x }\n": "a record cannot be both",
 	}
 	for body, want := range cases {
 		set, err := Load([]string{write(t, head+body)})
@@ -172,7 +172,7 @@ func TestValidateReviewCases(t *testing.T) {
 func TestRecordsWrittenThroughAnAlias(t *testing.T) {
 	// Anchors do not cross documents; an empty ignore list is the one
 	// sequence before spec a Zone can anchor.
-	set, err := Load([]string{write(t, head+"reconcile:\n  records: authoritative\nignore: &none []\nspec:\n  records: *none\n")})
+	set, err := Load([]string{write(t, head+"reconcile:\n  records: authoritative\nignore: { records: &none [] }\nspec:\n  records: *none\n")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,5 +207,20 @@ func TestTrailingSeparator(t *testing.T) {
 	set, err := Load([]string{write(t, head+"spec:\n  records: []\n---\n")})
 	if err != nil || len(set.Zones) != 1 {
 		t.Fatalf("a file ending in --- does not load: %v", err)
+	}
+}
+
+// TestAuthoritativeTypesAreFixed pins the types authoritative deletes:
+// adding one would make a new binary delete records the same manifest
+// left alone.
+func TestAuthoritativeTypesAreFixed(t *testing.T) {
+	var got []string
+	for _, ty := range []string{"A", "AAAA", "CAA", "CNAME", "HTTPS", "MX", "NS", "PTR", "SRV", "SVCB", "TXT"} {
+		if DeletedByAuthoritative(ty) {
+			got = append(got, ty)
+		}
+	}
+	if strings.Join(got, ",") != "A,AAAA,CNAME,MX,NS,TXT" {
+		t.Errorf("authoritative deletes %v", got)
 	}
 }

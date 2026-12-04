@@ -66,7 +66,7 @@ func CheckConflicts(records []RecordKey) (errs, warns []Conflict) {
 		}
 		for _, t := range sortedKeys(types) {
 			if t != "CNAME" && cnameExclusive[t] {
-				errs = append(errs, Conflict{Name: name, Message: fmt.Sprintf("%s has a CNAME and an %s record; Cloudflare rejects this", name, t)})
+				errs = append(errs, Conflict{Name: name, Message: fmt.Sprintf("%s has a CNAME and an %s record; Cloudflare rejects this. To replace the %s record with the CNAME, delete it in the dashboard first, or write it out of the zone with reconcile.records: authoritative", name, t, t)})
 			}
 			if cnameRFC[t] {
 				warns = append(warns, Conflict{Name: name, Message: fmt.Sprintf("%s has a CNAME and a %s record: Cloudflare accepts this, RFC 1034 does not", name, t)})

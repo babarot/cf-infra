@@ -165,7 +165,7 @@ func Build(in Input) *Plan {
 			return remoteOrder[i].Type < remoteOrder[j].Type
 		})
 		for _, k := range remoteOrder {
-			if _, ok := desiredSets[k]; ok {
+			if _, ok := desiredSets[k]; ok || !manifest.DeletedByAuthoritative(k.Type) {
 				continue
 			}
 			ch := RRsetChange{Type: k.Type, Name: manifest.RelativeName(in.Zone, k.Name), Op: OpDelete, Whole: true}

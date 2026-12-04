@@ -49,9 +49,9 @@ func validateZone(z *ZoneDoc) (Errors, []Warning) {
 		fail(z.Source, "reconcile.records is %q, want %s or %s", m, Additive, Authoritative)
 	}
 	if z.RecordsMode() == Authoritative && !z.HasRecords {
-		fail(z.Source, "reconcile.records is authoritative but spec.records is not written; write records: [] to delete every record of the zone")
+		fail(z.Source, "reconcile.records is authoritative but spec.records is not written; write records: [] to delete every record of the types authoritative deletes")
 	}
-	for _, rule := range z.Ignore {
+	for _, rule := range z.IgnoredRecords() {
 		if rule.Name == "" {
 			fail(z.Source, "an ignore rule has no name")
 			continue
@@ -77,7 +77,7 @@ func validateZone(z *ZoneDoc) (Errors, []Warning) {
 		if !ok {
 			continue
 		}
-		for _, rule := range z.Ignore {
+		for _, rule := range z.IgnoredRecords() {
 			if rule.Matches(zone, key.Type, key.Name) {
 				fail(src, "%s %s is written, and the ignore rule {name: %s, type: %s} leaves it alone; a record cannot be both", key.Type, r.Name, rule.Name, rule.Type)
 			}

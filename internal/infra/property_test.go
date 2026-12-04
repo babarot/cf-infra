@@ -181,7 +181,8 @@ func TestApplyProperties(t *testing.T) {
 			manifest: header(`reconcile:
   records: authoritative
 ignore:
-  - { name: _acme-challenge, type: TXT }
+  records:
+    - { name: _acme-challenge, type: TXT }
 spec:
   records:
     - { name: "@", type: A, content: 198.51.100.1 }

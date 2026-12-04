@@ -339,7 +339,7 @@ func (e *Engine) planZone(ctx context.Context, t *Target, tunnels *tunnelCache) 
 	plan := dns.Build(dns.Input{
 		Zone:    t.zone.Name,
 		Mode:    t.doc.RecordsMode(),
-		Ignore:  t.doc.Ignore,
+		Ignore:  t.doc.IgnoredRecords(),
 		Desired: desired,
 		Remote:  remote,
 	})

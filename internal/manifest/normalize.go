@@ -56,6 +56,20 @@ var supportedTypes = map[string]bool{
 // SupportedType reports whether cf-infra can manage records of type t.
 func SupportedType(t string) bool { return supportedTypes[t] }
 
+// authoritativeTypes are the types authoritative deletes when the manifest
+// does not write them. The set is fixed at the types cf-infra wrote when
+// the format went to v1beta1, and does not grow when cf-infra learns to
+// write more: otherwise a new binary would delete records the same
+// manifest used to leave alone. A later type joins only where a
+// manifest asks for it.
+var authoritativeTypes = map[string]bool{
+	"A": true, "AAAA": true, "CNAME": true, "TXT": true, "MX": true, "NS": true,
+}
+
+// DeletedByAuthoritative reports whether authoritative deletes the records
+// of type t that the manifest does not write.
+func DeletedByAuthoritative(t string) bool { return authoritativeTypes[t] }
+
 // hostnameTypes are the types whose content is a hostname.
 var hostnameTypes = map[string]bool{"CNAME": true, "MX": true, "NS": true}
 

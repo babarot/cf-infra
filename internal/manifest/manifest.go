@@ -25,7 +25,7 @@ type Zone struct {
 	Kind       string         `yaml:"kind"`
 	Metadata   ZoneMetadata   `yaml:"metadata"`
 	Reconcile  *ZoneReconcile `yaml:"reconcile"`
-	Ignore     []IgnoreRule   `yaml:"ignore"`
+	Ignore     *ZoneIgnore    `yaml:"ignore"`
 	Spec       ZoneSpec       `yaml:"spec"`
 }
 
@@ -42,6 +42,20 @@ type ZoneReconcile struct {
 	// Records decides whether types and names the manifest does not write
 	// are deleted (authoritative) or left alone (additive, the default).
 	Records string `yaml:"records"`
+}
+
+// ZoneIgnore lists, per collection like reconcile, what is left out of
+// comparison.
+type ZoneIgnore struct {
+	Records []IgnoreRule `yaml:"records"`
+}
+
+// IgnoredRecords are the zone's ignore rules for records.
+func (z *Zone) IgnoredRecords() []IgnoreRule {
+	if z.Ignore == nil {
+		return nil
+	}
+	return z.Ignore.Records
 }
 
 // IgnoreRule excludes records other systems create from comparison. Name is
