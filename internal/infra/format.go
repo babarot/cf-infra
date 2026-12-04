@@ -280,5 +280,8 @@ func tunnelBlock(t *Target) []string {
 			lines = append(lines, ui.IndentSub+ui.Icon(ui.IconChange)+" "+text)
 		}
 	}
+	for _, n := range t.Tunnel.Notes {
+		lines = append(lines, ui.IndentItem+ui.Dim.Render(n))
+	}
 	return lines
 }

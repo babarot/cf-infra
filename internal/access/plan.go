@@ -216,9 +216,7 @@ func BuildApp(in AppInput) *Plan {
 	p := &Plan{Name: in.Name, Set: map[string]any{}}
 	found := byName(in.Remote, in.Name)
 	for _, f := range found {
-		if d, ok := f.Raw["domain"].(string); ok {
-			p.Domains = append(p.Domains, d)
-		}
+		p.Domains = append(p.Domains, hostnames(f.Raw)...)
 	}
 	if len(found) > 1 {
 		p.Errors = append(p.Errors, fmt.Sprintf("%d applications are named %s; cf-infra names applications uniquely", len(found), in.Name))
@@ -278,6 +276,17 @@ func BuildApp(in AppInput) *Plan {
 
 	r := found[0]
 	p.ID, p.Before = r.ID, r.Raw
+	// Only self-hosted applications were measured, and other types hold
+	// values the API does not read back (a SaaS secret), which sending the
+	// object back would break. So would SCIM provisioning's credentials.
+	if t, _ := r.Raw["type"].(string); t != "self_hosted" {
+		p.Errors = append(p.Errors, fmt.Sprintf("application %s is of type %s; cf-infra manages self-hosted applications", in.Name, t))
+		return p
+	}
+	if r.Raw["scim_config"] != nil {
+		p.Errors = append(p.Errors, fmt.Sprintf("application %s has SCIM provisioning, whose credentials cf-infra cannot send back", in.Name))
+		return p
+	}
 	if s.Domain != nil {
 		have, _ := r.Raw["domain"].(string)
 		if have != *s.Domain {
@@ -332,6 +341,11 @@ func domainMovable(raw map[string]any, domain string) string {
 		if uri, _ := m["uri"].(string); uri != domain {
 			return "the application's domain cannot change: it has destinations other than " + domain + ", which the change would drop"
 		}
+		for k := range m {
+			if k != "type" && k != "uri" {
+				return "the application's domain cannot change: its destination holds " + k + ", which the change would drop"
+			}
+		}
 	}
 	hosts, _ := raw["self_hosted_domains"].([]any)
 	for _, h := range hosts {
@@ -381,4 +395,28 @@ func equalStrings(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// hostnames are every hostname an application protects: its domain, the
+// URIs of its public destinations and its self_hosted_domains, each maybe
+// with a path.
+func hostnames(raw map[string]any) []string {
+	var out []string
+	if d, ok := raw["domain"].(string); ok && d != "" {
+		out = append(out, d)
+	}
+	dests, _ := raw["destinations"].([]any)
+	for _, x := range dests {
+		m, _ := x.(map[string]any)
+		if uri, ok := m["uri"].(string); ok && uri != "" {
+			out = append(out, uri)
+		}
+	}
+	hosts, _ := raw["self_hosted_domains"].([]any)
+	for _, h := range hosts {
+		if s, ok := h.(string); ok && s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }

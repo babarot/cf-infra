@@ -14,6 +14,8 @@ import (
 	"maps"
 	"net/http"
 	"reflect"
+	"sort"
+	"strings"
 
 	"github.com/babarot/cf-infra/internal/cf"
 	"github.com/babarot/cf-infra/internal/manifest"
@@ -54,6 +56,9 @@ type Plan struct {
 	// Before is the configuration as plan read it.
 	Before map[string]any
 	Errors []string
+	// Notes say what removed rules held that cf-infra does not model and
+	// that goes with them.
+	Notes []string
 }
 
 // HasChanges reports whether the ingress changes.
@@ -153,6 +158,24 @@ func Build(name, id string, spec manifest.TunnelSpec, config map[string]any) *Pl
 		}
 		if !used[i] || replaced {
 			p.Lines = append(p.Lines, Line{Op: "-", Rule: x.Rule})
+		}
+		if used[i] {
+			continue
+		}
+		// A removed rule's unmodeled fields are not carried to any rule.
+		// Access settings protect the origin, so dropping them is refused.
+		var keys []string
+		for k := range x.raw {
+			if k != "hostname" && k != "path" && k != "service" {
+				keys = append(keys, k)
+			}
+		}
+		sort.Strings(keys)
+		if orq, _ := x.raw["originRequest"].(map[string]any); orq["access"] != nil {
+			p.Errors = append(p.Errors, fmt.Sprintf("ingress rule %s has originRequest.access, which protects its origin; removing the rule or changing its hostname or path would drop it, so change it in the dashboard first", x.Show()))
+		}
+		if len(keys) > 0 {
+			p.Notes = append(p.Notes, fmt.Sprintf("the removed rule %s holds %s, which no rule keeps", x.Show(), strings.Join(keys, ", ")))
 		}
 	}
 	// The order matters: the same rules in another order are a change.

@@ -54,6 +54,10 @@ func (f *Fake) AddApp(accountID string, app map[string]any) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	app = withAppDefaults(copyMap(app))
+	// Every application the API returns has a type.
+	if _, ok := app["type"]; !ok {
+		app["type"] = "self_hosted"
+	}
 	id := f.id("app")
 	app["id"] = id
 	app["aud"] = f.id("aud")

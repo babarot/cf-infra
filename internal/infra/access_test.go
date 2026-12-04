@@ -387,3 +387,70 @@ func TestAccessDependencyWithOwnPolicy(t *testing.T) {
 		t.Errorf("the zone was sent after the policy failed: %s", writes)
 	}
 }
+
+// TestAccessAppKinds checks that only self-hosted applications without SCIM
+// are updated, since others hold values the API does not read back.
+func TestAccessAppKinds(t *testing.T) {
+	w := newWorld(t)
+	fake := w.fake()
+	fake.AddApp(account, map[string]any{"name": "crm", "type": "saas", "domain": ""})
+	fake.AddApp(account, map[string]any{"name": "hr", "domain": "hr.example.com", "scim_config": map[string]any{"enabled": true}})
+	w.accessManifest(appDoc("crm", "  session_duration: 1h\n") + appDoc("hr", "  session_duration: 1h\n"))
+	res := w.plan()
+	w.mustContain("application crm is of type saas", "application hr has SCIM provisioning")
+	if len(res.Failed()) != 2 || len(fake.Writes()) != 0 {
+		t.Errorf("want both left out:\n%s", w.out.String())
+	}
+}
+
+// TestAccessEdgesCoverEveryHostname checks that a zone and a Tunnel wait
+// for an application that protects a hostname through another destination
+// or a path, not only its domain.
+func TestAccessEdgesCoverEveryHostname(t *testing.T) {
+	for _, tc := range []struct{ name, domain, extra string }{
+		{"another destination", "wiki.example.org", "grafana.example.com"},
+		{"a path", "grafana.example.com/admin", "grafana.example.com/admin"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			fake := w.fake()
+			fake.AddTunnel(account, "home")
+			dests := []any{map[string]any{"type": "public", "uri": tc.domain}}
+			if tc.extra != tc.domain {
+				dests = append(dests, map[string]any{"type": "public", "uri": tc.extra})
+			}
+			fake.AddApp(account, map[string]any{"name": "grafana", "domain": tc.domain, "destinations": dests, "session_duration": "24h"})
+			w.accessManifest(appDoc("grafana", "  session_duration: 1h\n") +
+				tunnelDoc("home", "    - { hostname: grafana.example.com, service: http://localhost:3000 }\n    - { service: http_status:404 }\n"))
+			w.manifest(header("spec:\n  records:\n    - { name: grafana, type: CNAME, content: origin.example.net }\n"))
+			res := w.plan()
+			for _, x := range res.Targets {
+				if x.Kind == "AccessApplication" {
+					continue
+				}
+				got := false
+				for _, d := range x.deps {
+					got = got || d.Kind == "AccessApplication"
+				}
+				if !got {
+					t.Errorf("%s does not depend on the application:\n%s", x.Label(), w.out.String())
+				}
+			}
+		})
+	}
+}
+
+// TestAccessDomainChangeKeepsDestinationFields checks that a domain change
+// is refused when the destination holds more than its URI.
+func TestAccessDomainChangeKeepsDestinationFields(t *testing.T) {
+	w := newWorld(t)
+	fake := w.fake()
+	fake.AddApp(account, map[string]any{"name": "wiki", "domain": "wiki.example.com",
+		"destinations": []any{map[string]any{"type": "public", "uri": "wiki.example.com", "overrides": map[string]any{"x": 1}}}})
+	w.accessManifest(appDoc("wiki", "  domain: docs.example.com\n"))
+	res := w.plan()
+	w.mustContain("its destination holds overrides")
+	if len(res.Failed()) != 1 {
+		t.Errorf("want wiki left out:\n%s", w.out.String())
+	}
+}

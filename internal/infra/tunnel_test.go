@@ -247,3 +247,36 @@ func TestTunnelZoneEdges(t *testing.T) {
 		})
 	}
 }
+
+// TestTunnelRemovedRuleFields checks that a removed rule's unmodeled fields
+// are named, and that dropping originRequest.access is refused.
+func TestTunnelRemovedRuleFields(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		orq  map[string]any
+		fail bool
+	}{
+		{"noTLSVerify", map[string]any{"noTLSVerify": true}, false},
+		{"access", map[string]any{"access": map[string]any{"required": true, "teamName": "acme"}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			fake := w.fake()
+			tun := fake.AddTunnel(account, "home")
+			fake.SetTunnelConfig(tun.ID, map[string]any{"ingress": []any{
+				map[string]any{"hostname": "old.example.com", "service": "http://localhost:1", "originRequest": tc.orq},
+				rule("", "http_status:404"),
+			}})
+			w.accessManifest(tunnelDoc("home", "    - { hostname: new.example.com, service: http://localhost:1 }\n    - { service: http_status:404 }\n"))
+			res := w.plan()
+			if tc.fail {
+				w.mustContain("has originRequest.access")
+				if len(res.Failed()) != 1 {
+					t.Errorf("want the Tunnel left out:\n%s", w.out.String())
+				}
+				return
+			}
+			w.mustContain("the removed rule old.example.com holds originRequest, which no rule keeps")
+		})
+	}
+}

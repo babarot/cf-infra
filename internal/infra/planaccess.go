@@ -336,7 +336,8 @@ func linkZones(res *PlanResult) {
 				continue
 			}
 			for _, d := range domains {
-				if d == z.zone.Name || strings.HasSuffix(d, "."+z.zone.Name) {
+				d, _, _ = strings.Cut(d, "/")
+				if inZone(d, z.zone.Name) {
 					z.deps = append(z.deps, a)
 					break
 				}
@@ -345,17 +346,18 @@ func linkZones(res *PlanResult) {
 	}
 }
 
-// appDomains are the domains an application has after this plan. When
-// the application is left out because its name is not unique, they are
-// the domains of every application of that name.
+// appDomains are the hostnames an application protects: the domain the
+// manifest writes, and every hostname the remote application has, which
+// covers its other destinations and the domain it moves from.
 func appDomains(a *Target) []string {
+	var out []string
 	if a.app.Spec.Domain != nil {
-		return []string{*a.app.Spec.Domain}
+		out = append(out, *a.app.Spec.Domain)
 	}
 	if a.Access != nil {
-		return a.Access.Domains
+		out = append(out, a.Access.Domains...)
 	}
-	return nil
+	return out
 }
 
 // propagate leaves out of the plan every target that depends on one left

@@ -25,7 +25,7 @@ Access policies are account-level objects shared by applications. In the account
   - DNS records and Access applications and policies are created. Access applications and policies are not deleted by the first version.
   - Write-only values (service tokens, identity provider secrets, Tunnel secrets) are out of scope, because they cannot be read back and compared.
 - Only Tunnels whose configuration Cloudflare manages are managed. A manifest that names a Tunnel configured locally is an error at plan for that Tunnel, and the run exits non-zero. Skipping it with a warning was rejected: a manifest that is never applied would keep passing CI.
-- A Tunnel's ingress is an ordered list declared as a whole, and its last rule must match every request.
+- A Tunnel's ingress is an ordered list declared as a whole, and its last rule must match every request. A rule is matched to the remote rule with the same hostname and path, and keeps the fields cf-infra does not model. A rule that is removed, or whose hostname or path changes, loses them; the plan names them, and losing `originRequest.access`, which protects the origin, is an error at plan.
 - Every kind shares one `apiVersion`, which says how stable the manifest format is, in Kubernetes' stages:
   - `cf-infra/v1alpha1` until the four kinds above are implemented. The format may change incompatibly, and older versions are not accepted.
   - `cf-infra/v1beta1` once the four kinds are implemented and in use. An incompatible change keeps accepting the previous version, with a warning, for a while.
@@ -42,7 +42,8 @@ Access policies are account-level objects shared by applications. In the account
 ## Consequences
 
 - A kind cannot be added by generation; each needs its spec and table written by hand.
-- Applications that use non-reusable policies are not supported by the first version; writing `policies` for such an application is an error at plan.
+- Applications that use non-reusable policies are not supported by the first version: any change to such an application is an error at plan, since sending it back would replace its own policies.
+- Only self-hosted applications are managed. An application of another type, or one with SCIM provisioning, is an error at plan: those hold values the API does not read back, such as a SaaS application's secret, which sending the object back would break.
 - Showing a policy's reach requires listing all applications in the account, an exception to reading only what manifests declare.
 
 ## Not decided here
