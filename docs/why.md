@@ -8,7 +8,7 @@ The [Cloudflare Terraform provider](https://registry.terraform.io/providers/clou
 
 ### What a manifest does not write is left alone
 
-In Terraform, what happens to an attribute the configuration leaves out depends on the resource's schema: the provider keeps the remote value for some (optional and computed), and plans others back to empty. An attribute the configuration sets is enforced; a change made to it in the dashboard shows up as drift and the next `apply` reverts it unless `lifecycle.ignore_changes` lists it. Knowing what a resource will keep means reading its schema.
+In Terraform, what happens to an attribute the configuration leaves out depends on how the provider defines that attribute (whether it is computed, its default, its plan modifiers): some keep the remote value, and others are planned back to a default or to empty. A DNS record's `proxied` left out is planned back to `false`. An attribute the configuration sets is enforced; a change made to it in the dashboard shows up as drift and the next `apply` reverts it unless `lifecycle.ignore_changes` lists it. Knowing what a resource will keep means reading its schema.
 
 cf-infra has one rule for every kind. A field a manifest does not write is neither compared nor changed, and an object it does not write is not touched ([ADR-001](adr/001-cf-infra-keeps-no-state.md)). Two cases replace what is there, and the plan lists every entry they remove:
 
@@ -34,7 +34,7 @@ Around them:
 
 ### No state file
 
-There is no backend to set up, no lock, and no state holding secrets. Cloudflare is the only record of what exists. The cost is that cf-infra cannot tell "never managed" from "removed from the manifest": removing an entry from a manifest leaves it in Cloudflare unless an authoritative collection covers it.
+There is no backend to set up, no lock, and no state holding secrets. Cloudflare is the only record of what exists. The cost is that cf-infra cannot tell "never managed" from "removed from the manifest": removing an entry from a manifest leaves it in Cloudflare, unless it was part of a value written whole that the manifest still writes (one of the records of a type and name, a policy in an application's list, a rule of an ingress), or an authoritative zone covers it.
 
 ### YAML that follows the API
 
