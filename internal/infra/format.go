@@ -196,7 +196,7 @@ func accessBlock(t *Target) []string {
 	lines := []string{ui.Header(icon, t.Kind, t.Name, right)}
 	w := 0
 	for _, l := range a.Lines {
-		if len(l.Children) == 0 {
+		if len(l.Children) == 0 && l.Op != ui.IconImplied {
 			w = max(w, utf8.RuneCountInString(l.Key))
 		}
 	}
@@ -215,6 +215,9 @@ func accessBlock(t *Target) []string {
 				}
 				lines = append(lines, fmt.Sprintf("%s%s %-*s  %s", ui.IndentSub, ui.Icon(c.Op), cw, c.Key, color.Render(c.Value)))
 			}
+		case l.Op == ui.IconImplied:
+			lines = append(lines, fmt.Sprintf("%s    %s %s  %s %s %s  %s", ui.IndentItem, ui.Cyan.Render(ui.IconImplied), l.Key,
+				ui.Dim.Render(l.Old), ui.Dim.Render(ui.IconArrow), ui.Bold.Render(l.New), ui.Dim.Render(l.Value)))
 		case l.Op == ui.IconAdd:
 			lines = append(lines, fmt.Sprintf("%s%s %-*s  %s", ui.IndentItem, ui.Icon(l.Op), w, l.Key, l.Value))
 		default:

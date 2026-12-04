@@ -66,22 +66,36 @@ func (e *Engine) Apply(ctx context.Context, res *PlanResult) ([]ApplyResult, err
 	p.Separator()
 	var results []ApplyResult
 	applied, failed := 0, 0
-	ok := map[*Target]bool{}
+	// bad holds the targets that did not succeed, and the targets that
+	// depend on one, changed or not: a target that does not change still
+	// passes its dependency on (an application between a failed policy and
+	// a zone).
+	bad := map[*Target]*Target{}
 	ids := policyIDs(res)
-	for _, t := range res.Changed() {
-		if ctx.Err() != nil {
-			return results, context.Canceled
+	for _, t := range res.Targets {
+		if t.Err != nil {
+			continue
 		}
 		var blocked *Target
 		for _, d := range t.deps {
-			if d.HasChanges() && !ok[d] {
-				blocked = d
+			if cause, ok := bad[d]; ok {
+				blocked = cause
 				break
 			}
 		}
+		if !t.HasChanges() {
+			if blocked != nil {
+				bad[t] = blocked
+			}
+			continue
+		}
+		if ctx.Err() != nil {
+			return results, context.Canceled
+		}
 		if blocked != nil {
+			bad[t] = blocked
 			results = append(results, ApplyResult{Target: t, Blocked: blocked})
-			p.Progress(fmt.Sprintf("%s%s %s  %s", ui.IndentRoot, ui.Icon(ui.IconError), ui.Bold.Render(t.Label()), ui.Red.Render("not run: "+blocked.Label()+" did not succeed")))
+			p.Progress(fmt.Sprintf("%s%s %s  %s", ui.IndentRoot, ui.Icon(ui.IconError), ui.Bold.Render(t.Label()), ui.Red.Render("not run: "+blocked.Label()+", which it depends on, did not succeed")))
 			failed++
 			continue
 		}
@@ -106,8 +120,7 @@ func (e *Engine) Apply(ctx context.Context, res *PlanResult) ([]ApplyResult, err
 		}
 		if _, stopped := r.Stopped(); stopped {
 			failed++
-		} else {
-			ok[t] = true
+			bad[t] = t
 		}
 	}
 	msg := fmt.Sprintf("Apply complete! %s applied.", plural(applied, "change"))

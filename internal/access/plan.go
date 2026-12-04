@@ -30,6 +30,9 @@ type Plan struct {
 	// created by the same apply.
 	Set         map[string]any
 	PolicyNames []string
+	// UsedPolicies are the policies the application uses after apply: the
+	// ones it names, or the ones it has when the manifest names none.
+	UsedPolicies []string
 	// PolicyIDs maps the names in PolicyNames to the IDs plan found; a
 	// policy this plan creates is missing until apply creates it.
 	PolicyIDs map[string]string
@@ -41,6 +44,9 @@ type Plan struct {
 	Errors []string
 	// Notes are shown under the plan.
 	Notes []string
+	// Expect holds fields the API sets on its own, which the response must
+	// hold (an application's destinations after a domain change).
+	Expect map[string]any
 	// Domains are the domains the remote applications of this name have;
 	// more than one when the name is not unique.
 	Domains []string
@@ -59,6 +65,9 @@ func (p *Plan) Counts() (create, update, del int) {
 		return 1, 0, 0
 	}
 	for _, l := range p.Lines {
+		if l.Op == "↳" {
+			continue
+		}
 		if len(l.Children) == 0 {
 			update++
 			continue
@@ -261,6 +270,7 @@ func BuildApp(in AppInput) *Plan {
 		}
 		if s.Policies != nil {
 			p.PolicyNames = *s.Policies
+			p.UsedPolicies = *s.Policies
 			p.Lines = append(p.Lines, Line{Op: "+", Key: "policies", Value: show(*s.Policies)})
 		}
 		return p
@@ -280,6 +290,11 @@ func BuildApp(in AppInput) *Plan {
 			// The API rebuilds both from the new domain; sending the old
 			// hostname back is rejected (code 12130).
 			p.Unset = []string{"destinations", "self_hosted_domains"}
+			p.Lines = append(p.Lines, Line{Op: "↳", Key: "destinations", Old: have, New: *s.Domain, Value: "rebuilt by the API from the new domain"})
+			p.Expect = map[string]any{
+				"destinations":        []any{map[string]any{"type": "public", "uri": *s.Domain}},
+				"self_hosted_domains": []any{*s.Domain},
+			}
 			// ADR-006: Access stops protecting the old hostname at once; a
 			// record for it stays reachable until it is removed.
 			p.Notes = append(p.Notes, "⚠ "+have+" is no longer protected by Access after this change; a DNS record for it stays reachable until it is removed")
@@ -288,12 +303,16 @@ func BuildApp(in AppInput) *Plan {
 	scalar(p, "session_duration", s.SessionDuration, r.Raw["session_duration"])
 	boolean(p, "app_launcher_visible", s.AppLauncherVisible, r.Raw["app_launcher_visible"])
 	boolean(p, "auto_redirect_to_identity", s.AutoRedirectToIdentity, r.Raw["auto_redirect_to_identity"])
+	have, msg := remotePolicyNames(r.Raw["policies"])
+	p.UsedPolicies = have
+	if msg != "" && (s.Policies != nil || len(p.Lines) > 0 || len(p.Set) > 0) {
+		// Sending such a policy back as {id, precedence} has not been
+		// tried, so an application that has one is not updated at all.
+		p.Errors = append(p.Errors, msg)
+		return p
+	}
 	if s.Policies != nil {
-		have, msg := remotePolicyNames(r.Raw["policies"])
-		if msg != "" {
-			p.Errors = append(p.Errors, msg)
-			return p
-		}
+		p.UsedPolicies = *s.Policies
 		want := *s.Policies
 		if !equalStrings(have, want) {
 			p.Lines = append(p.Lines, Line{Op: "~", Key: "policies", Old: show(have), New: show(want)})

@@ -99,7 +99,11 @@ func apply(ctx context.Context, c *cf.Client, base string, p *Plan, fill func(ma
 	if err != nil {
 		return write.Outcome{Result: write.Mismatched, Err: fmt.Errorf("the response cannot be read: %w", err)}, p.ID
 	}
-	return verify(body, got.Raw), p.ID
+	out := verify(body, got.Raw)
+	if out.Result == write.Succeeded && p.Expect != nil {
+		out = verify(p.Expect, got.Raw)
+	}
+	return out, p.ID
 }
 
 // verify compares the response with the body sent: every field sent must

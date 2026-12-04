@@ -154,7 +154,7 @@ func TestAccessDomainChange(t *testing.T) {
 		map[string]any{"type": "public", "uri": "a.example.com"}, map[string]any{"type": "public", "uri": "b.example.com"}}})
 	w.accessManifest(appDoc("wiki", "  domain: docs.example.com\n") + appDoc("multi", "  domain: c.example.com\n"))
 	res := w.plan()
-	w.mustContain("~ domain  wiki.example.com → docs.example.com", "wiki.example.com is no longer protected by Access", "it has destinations other than a.example.com")
+	w.mustContain("~ domain  wiki.example.com → docs.example.com", "wiki.example.com is no longer protected by Access", "↳ destinations  wiki.example.com → docs.example.com", "it has destinations other than a.example.com")
 	if len(res.Failed()) != 1 {
 		t.Fatalf("want multi left out:\n%s", w.out.String())
 	}
@@ -211,7 +211,8 @@ func TestAccessDependencies(t *testing.T) {
 			if err == nil || len(results) != 3 || stoppedWith(results[0]) != tc.want || results[1].Blocked == nil || results[2].Blocked == nil {
 				t.Fatalf("want the policy %s and the rest not run: %v\n%s", tc.want, err, w.out.String())
 			}
-			w.mustContain("not run: AccessPolicy allow did not succeed", "not run: AccessApplication grafana did not succeed")
+			w.mustContain("AccessApplication grafana  not run: AccessPolicy allow, which it depends on, did not succeed",
+				"Zone example.com  not run: AccessPolicy allow, which it depends on, did not succeed")
 			if writes := strings.Join(fake.Writes(), ","); strings.Contains(writes, "apps") || strings.Contains(writes, "batch") {
 				t.Errorf("dependents were sent: %s", writes)
 			}
@@ -285,4 +286,82 @@ func field(v any, key string) any {
 func listOf(v any) []any {
 	l, _ := v.([]any)
 	return l
+}
+
+// TestAccessDependenciesThroughUnchanged checks the dependency gaps the
+// review found: an unchanged application between a policy and a zone, an
+// application that names no policies, and an application whose account
+// cannot be read.
+func TestAccessDependenciesThroughUnchanged(t *testing.T) {
+	setup := func(t *testing.T, app string) (*world, *cffake.Fake) {
+		w := newWorld(t)
+		fake := w.fake()
+		pid := fake.AddPolicy(account, map[string]any{"name": "allow", "decision": "allow", "include": []any{emailRule("a@example.com")}})
+		fake.AddApp(account, map[string]any{"name": "grafana", "domain": "grafana.example.com", "policies": []any{map[string]any{"id": pid, "precedence": float64(1)}}})
+		w.accessManifest(policyDoc("allow", "  include: [{ email: b@example.com }]\n") + appDoc("grafana", app))
+		w.manifest(header("spec:\n  records:\n    - { name: grafana, type: CNAME, content: origin.example.net }\n"))
+		return w, fake
+	}
+	for name, app := range map[string]string{"unchanged app": "  policies: [allow]\n", "no policies written": "  session_duration: 1h\n"} {
+		t.Run(name+"/apply", func(t *testing.T) {
+			w, fake := setup(t, app)
+			res := w.plan()
+			fake.AccessHook = func(method, path string) (int, int, bool) {
+				if strings.Contains(path, "/policies") {
+					return 502, 0, false
+				}
+				return 0, 0, false
+			}
+			if _, err := w.engine().Apply(context.Background(), res); err == nil {
+				t.Fatal("apply should fail")
+			}
+			if writes := strings.Join(fake.Writes(), ","); strings.Contains(writes, "batch") || strings.Contains(writes, "/apps") {
+				t.Errorf("dependents were sent after the policy failed: %s\n%s", writes, w.out.String())
+			}
+		})
+	}
+	t.Run("no policies written/plan", func(t *testing.T) {
+		w, fake := setup(t, "  session_duration: 1h\n")
+		fake.AddPolicy(account, map[string]any{"name": "allow", "decision": "allow", "include": []any{}})
+		res := w.plan()
+		if len(res.Changed()) != 0 {
+			t.Errorf("a policy left out should leave out the app and the zone:\n%s", w.out.String())
+		}
+	})
+	t.Run("account unreadable", func(t *testing.T) {
+		w, fake := setup(t, "  session_duration: 1h\n")
+		fake.TokensStatus = 0
+		w.accessManifest(strings.Replace(appDoc("grafana", "  session_duration: 1h\n"), "{ name: grafana }", "{ name: grafana, account: nobody }", 1))
+		res := w.plan()
+		if len(res.Changed()) != 0 {
+			t.Errorf("an app whose account cannot be read should leave out the zones:\n%s", w.out.String())
+		}
+	})
+}
+
+// TestAccessReviewCases covers the review's other findings: one object
+// written by two documents, and an application with a policy of its own
+// that the manifest would update without writing its policies.
+func TestAccessReviewCases(t *testing.T) {
+	t.Run("two documents", func(t *testing.T) {
+		w := newWorld(t)
+		fake := w.fake()
+		w.accessManifest(policyDoc("allow", "  decision: allow\n  include: [{ email: a@example.com }]\n") +
+			strings.Replace(policyDoc("allow", "  decision: allow\n  include: [{ email: b@example.com }]\n"), "{ name: allow }", "{ name: allow, account: acme }", 1))
+		res := w.plan()
+		if len(res.Failed()) != 2 || len(fake.Writes()) != 0 {
+			t.Errorf("want both left out:\n%s", w.out.String())
+		}
+		w.mustContain("is written by two documents")
+	})
+	t.Run("own policy", func(t *testing.T) {
+		w := newWorld(t)
+		fake := w.fake()
+		pid := fake.AddPolicy(account, map[string]any{"name": "own", "decision": "allow", "reusable": false, "include": []any{emailRule("a@example.com")}})
+		fake.AddApp(account, map[string]any{"name": "wiki", "domain": "wiki.example.com", "policies": []any{map[string]any{"id": pid, "precedence": float64(1)}}})
+		w.accessManifest(appDoc("wiki", "  session_duration: 1h\n"))
+		if res := w.plan(); len(res.Failed()) != 1 {
+			t.Errorf("want wiki left out:\n%s", w.out.String())
+		}
+	})
 }

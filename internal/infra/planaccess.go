@@ -62,6 +62,16 @@ func (e *Engine) planAccess(ctx context.Context, res *PlanResult) error {
 		}
 		t.account = a
 	}
+	// Two documents can name one object, one with metadata.account and one
+	// without; both would be planned against the same snapshot.
+	for i, t := range targets {
+		for _, o := range targets[i+1:] {
+			if t.Err == nil && o.Err == nil && t.Kind == o.Kind && t.Name == o.Name && t.account.ID == o.account.ID {
+				msg := fmt.Errorf("%s %s is written by two documents; an object is written by one", t.Kind, t.Name)
+				t.Err, o.Err = msg, msg
+			}
+		}
+	}
 	for _, t := range targets {
 		a := t.account
 		if t.Err != nil || states[a.ID] != nil {
@@ -107,12 +117,15 @@ func (e *Engine) planAccess(ctx context.Context, res *PlanResult) error {
 			Name: t.Name, Spec: t.app.Spec, Remote: st.apps,
 			Policies: policyRefs(st, targets),
 		})
-		// An application depends on the policies it names.
+		// An application depends on the policies it uses after apply,
+		// whether the manifest names them or not.
+		used := t.Access.UsedPolicies
 		if t.app.Spec.Policies != nil {
-			for _, n := range *t.app.Spec.Policies {
-				if p := find(targets, manifest.KindAccessPolicy, t.account.ID, n); p != nil {
-					t.deps = append(t.deps, p)
-				}
+			used = *t.app.Spec.Policies
+		}
+		for _, n := range used {
+			if p := find(targets, manifest.KindAccessPolicy, t.account.ID, n); p != nil {
+				t.deps = append(t.deps, p)
 			}
 		}
 	}
@@ -259,10 +272,17 @@ func linkZones(res *PlanResult) {
 			continue
 		}
 		for _, a := range res.Targets {
-			if a.app == nil || a.account.ID != z.zone.AccountID {
+			if a.app == nil || (a.account.ID != "" && a.account.ID != z.zone.AccountID) {
 				continue
 			}
-			for _, d := range appDomains(a) {
+			domains := appDomains(a)
+			if len(domains) == 0 && a.Err != nil {
+				// The application's domain is not known, since its account
+				// or objects could not be read: it may be in any zone.
+				z.deps = append(z.deps, a)
+				continue
+			}
+			for _, d := range domains {
 				if d == z.zone.Name || strings.HasSuffix(d, "."+z.zone.Name) {
 					z.deps = append(z.deps, a)
 					break
