@@ -365,3 +365,25 @@ func TestAccessReviewCases(t *testing.T) {
 		}
 	})
 }
+
+// TestAccessDependencyWithOwnPolicy: an unchanged application that has a
+// policy of its own besides a reusable one still depends on the reusable
+// one.
+func TestAccessDependencyWithOwnPolicy(t *testing.T) {
+	w := newWorld(t)
+	fake := w.fake()
+	own := fake.AddPolicy(account, map[string]any{"name": "own", "decision": "allow", "reusable": false, "include": []any{emailRule("a@example.com")}})
+	shared := fake.AddPolicy(account, map[string]any{"name": "allow", "decision": "allow", "include": []any{emailRule("b@example.com")}})
+	fake.AddApp(account, map[string]any{"name": "grafana", "domain": "grafana.example.com", "policies": []any{
+		map[string]any{"id": shared, "precedence": float64(1)}, map[string]any{"id": own, "precedence": float64(2)}}})
+	w.accessManifest(policyDoc("allow", "  include: [{ email: c@example.com }]\n") + appDoc("grafana", "  domain: grafana.example.com\n"))
+	w.manifest(header("spec:\n  records:\n    - { name: grafana, type: CNAME, content: origin.example.net }\n"))
+	res := w.plan()
+	fake.AccessHook = func(string, string) (int, int, bool) { return 502, 0, false }
+	if _, err := w.engine().Apply(context.Background(), res); err == nil {
+		t.Fatal("apply should fail")
+	}
+	if writes := strings.Join(fake.Writes(), ","); strings.Contains(writes, "batch") {
+		t.Errorf("the zone was sent after the policy failed: %s", writes)
+	}
+}

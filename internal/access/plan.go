@@ -343,8 +343,9 @@ func domainMovable(raw map[string]any, domain string) string {
 }
 
 // remotePolicyNames returns an application's policies by name in
-// precedence order. An application with a policy that is not reusable is
-// one cf-infra does not manage policies for.
+// precedence order, and why cf-infra cannot update the application when
+// one of them is not reusable. The names come back either
+// way: the application depends on the policies it keeps.
 func remotePolicyNames(v any) ([]string, string) {
 	list, _ := v.([]any)
 	type ref struct {
@@ -352,10 +353,11 @@ func remotePolicyNames(v any) ([]string, string) {
 		prec float64
 	}
 	var refs []ref
+	msg := ""
 	for _, x := range list {
 		m, _ := x.(map[string]any)
 		if r, ok := m["reusable"].(bool); ok && !r {
-			return nil, "the application has a policy of its own, not a reusable one; cf-infra manages reusable policies only"
+			msg = "the application has a policy of its own, not a reusable one; cf-infra manages reusable policies only"
 		}
 		name, _ := m["name"].(string)
 		prec, _ := m["precedence"].(float64)
@@ -366,7 +368,7 @@ func remotePolicyNames(v any) ([]string, string) {
 	for i, r := range refs {
 		out[i] = r.name
 	}
-	return out, ""
+	return out, msg
 }
 
 func equalStrings(a, b []string) bool {
