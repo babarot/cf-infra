@@ -101,7 +101,7 @@ func predictedState(p *dns.Plan) []string {
 }
 
 func header(extra string) string {
-	return "apiVersion: cf-infra/v1\nkind: Zone\nmetadata:\n  name: " + zoneName + "\n" + extra
+	return "apiVersion: cf-infra/v1alpha1\nkind: Zone\nmetadata:\n  name: " + zoneName + "\n" + extra
 }
 
 // TestApplyProperties checks, for each case, the three properties of

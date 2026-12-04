@@ -13,7 +13,7 @@ import (
 	"github.com/babarot/cf-infra/internal/ui"
 )
 
-const zoneYAML = `apiVersion: cf-infra/v1
+const zoneYAML = `apiVersion: cf-infra/v1alpha1
 kind: Zone
 metadata:
   name: example.com

@@ -26,6 +26,10 @@ Access policies are account-level objects shared by applications. In the account
   - Write-only values (service tokens, identity provider secrets, Tunnel secrets) are out of scope, because they cannot be read back and compared.
 - Only Tunnels whose configuration Cloudflare manages are managed. A manifest that names a Tunnel configured locally is an error at plan for that Tunnel, and the run exits non-zero. Skipping it with a warning was rejected: a manifest that is never applied would keep passing CI.
 - A Tunnel's ingress is an ordered list declared as a whole, and its last rule must match every request.
+- Every kind shares one `apiVersion`, which says how stable the manifest format is, in Kubernetes' stages:
+  - `cf-infra/v1alpha1` until the four kinds above are implemented. The format may change incompatibly, and older versions are not accepted.
+  - `cf-infra/v1beta1` once the four kinds are implemented and in use. An incompatible change keeps accepting the previous version, with a warning, for a while.
+  - `cf-infra/v1` once beta has gone a while without changes. A stage may be skipped.
 - Adding a kind means writing its spec type and its table of identity, ignored fields and update method. Coverage of the whole API is not a goal.
 
 ## Alternatives

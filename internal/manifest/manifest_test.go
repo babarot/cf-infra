@@ -16,7 +16,7 @@ func write(t *testing.T, body string) string {
 	return p
 }
 
-const head = "apiVersion: cf-infra/v1\nkind: Zone\nmetadata:\n  name: example.com\n"
+const head = "apiVersion: cf-infra/v1alpha1\nkind: Zone\nmetadata:\n  name: example.com\n"
 
 func TestLoadRejectsUnknownKeysWithTheirLine(t *testing.T) {
 	p := write(t, head+"spec:\n  records:\n    - { name: www, type: A, content: 192.0.2.1, proxiedd: true }\n")
@@ -60,8 +60,8 @@ func TestLoadTellsUnwrittenFromWritten(t *testing.T) {
 
 func TestLoadRejectsOtherKindsAndVersions(t *testing.T) {
 	for body, want := range map[string]string{
-		"apiVersion: cf-infra/v1\nkind: Bucket\n": `kind "Bucket" is not supported`,
-		"apiVersion: v2\nkind: Zone\n":            `apiVersion is "v2"`,
+		"apiVersion: cf-infra/v1alpha1\nkind: Bucket\n": `kind "Bucket" is not supported`,
+		"apiVersion: v2\nkind: Zone\n":                  `apiVersion is "v2"`,
 	} {
 		_, err := Load([]string{write(t, body)})
 		if err == nil || !strings.Contains(err.Error(), want) {

@@ -6,7 +6,7 @@
 package manifest
 
 // APIVersion is the only apiVersion cf-infra reads.
-const APIVersion = "cf-infra/v1"
+const APIVersion = "cf-infra/v1alpha1"
 
 // Kinds.
 const (
