@@ -182,16 +182,23 @@ func codeOrEmpty(s string) string {
 	return code(s)
 }
 
-// code wraps an escaped value in <code>, which unlike backticks needs no
-// handling of backticks inside the value.
+// code wraps an escaped value in <code>. Markdown is still read inside an
+// HTML tag, so cell escapes its punctuation too.
 func code(s string) string { return "<code>" + cell(s) + "</code>" }
 
 // cell escapes s for a Markdown table cell or list item: HTML special
-// characters, pipes and newlines. Values are never cut, since the part cut
-// could be the one that matters (everyone: true at the end of a list).
+// characters, Markdown punctuation, pipes and newlines, each as a
+// character reference, so the value shows as it is (a path /api/.*/x/.*
+// keeps its asterisks). Values are never cut, since the part cut could be
+// the one that matters (everyone: true at the end of a list).
+var markdownEscaper = strings.NewReplacer(
+	"|", "&#124;", "\\", "&#92;", "`", "&#96;", "*", "&#42;", "_", "&#95;",
+	"[", "&#91;", "]", "&#93;", "~", "&#126;", "!", "&#33;", "#", "&#35;",
+)
+
 func cell(s string) string {
 	s = html.EscapeString(s)
-	s = strings.ReplaceAll(s, "|", "&#124;")
+	s = markdownEscaper.Replace(s)
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	return strings.ReplaceAll(s, "\n", "<br>")
 }

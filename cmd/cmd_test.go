@@ -158,7 +158,7 @@ func TestOutputFormats(t *testing.T) {
 	}
 
 	if code := r.exec("plan", "-o", "markdown"); code != 0 || !strings.HasPrefix(r.out.String(), "### Plan: 1 to create, 0 to update, 0 to destroy") ||
-		!strings.Contains(r.out.String(), "| + | dns_records | <code>www</code> | <code>A.record</code> |  | <code>192.0.2.1</code> |") {
+		!strings.Contains(r.out.String(), "| + | dns&#95;records | <code>www</code> | <code>A.record</code> |  | <code>192.0.2.1</code> |") {
 		t.Errorf("plan -o markdown, exit %d:\n%s", code, r.out.String())
 	}
 	if code := r.exec("plan", "-o", "yaml"); code != 1 {

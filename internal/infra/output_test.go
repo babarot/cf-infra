@@ -114,3 +114,17 @@ func TestDocumentPolicyReach(t *testing.T) {
 		t.Errorf("markdown:\n%s", b.String())
 	}
 }
+
+// TestMarkdownEscapes checks that Markdown punctuation in a value is
+// written as character references, so it shows as it is.
+func TestMarkdownEscapes(t *testing.T) {
+	got := cell("/api/.*/admin/_x_ `a` [l](u) ~~s~~ \\ | <b>")
+	for _, c := range []string{"*", "_", "`", "[", "]", "~", "\\", "|", "<"} {
+		if strings.Contains(got, c) {
+			t.Errorf("%q is left in %s", c, got)
+		}
+	}
+	if html := strings.NewReplacer("&#42;", "*", "&#95;", "_", "&#96;", "`", "&#91;", "[", "&#93;", "]", "&#126;", "~", "&#92;", "\\", "&#124;", "|", "&lt;", "<", "&gt;", ">", "&#33;", "!", "&#35;", "#").Replace(got); html != "/api/.*/admin/_x_ `a` [l](u) ~~s~~ \\ | <b>" {
+		t.Errorf("reads back as %q", html)
+	}
+}
