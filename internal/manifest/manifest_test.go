@@ -49,7 +49,7 @@ func TestLoadTellsUnwrittenFromWritten(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rs := set.Zones[0].Spec.Records
+	rs := set.Zones[0].Spec.RecordList()
 	if rs[0].Proxied == nil || *rs[0].Proxied {
 		t.Errorf("proxied: false is written")
 	}
@@ -181,5 +181,24 @@ func TestRecordsWrittenThroughAnAlias(t *testing.T) {
 	}
 	if errs, _ := Validate(set); len(errs) > 0 {
 		t.Errorf("got %v", errs)
+	}
+}
+
+func TestRecordsPresence(t *testing.T) {
+	cases := map[string]bool{
+		"spec:\n  records:\n":    false,
+		"spec:\n  records: ~\n":  false,
+		"spec: {}\n":             false,
+		"spec:\n  records: []\n": true,
+		"spec:\n  <<:\n    records:\n      - { name: www, type: A, content: 192.0.2.1 }\n": true,
+	}
+	for body, want := range cases {
+		set, err := Load([]string{write(t, head+body)})
+		if err != nil {
+			t.Fatalf("%s%v", body, err)
+		}
+		if got := set.Zones[0].HasRecords; got != want {
+			t.Errorf("%swant HasRecords %v, got %v", body, want, got)
+		}
 	}
 }

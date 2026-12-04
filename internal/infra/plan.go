@@ -261,7 +261,7 @@ func (e *Engine) planZone(ctx context.Context, t *Target, tunnels *tunnelCache) 
 // Tunnel references resolved.
 func desiredRecords(ctx context.Context, t *Target, tunnels *tunnelCache) ([]dns.Desired, error) {
 	var out []dns.Desired
-	for _, r := range t.doc.Spec.Records {
+	for _, r := range t.doc.Spec.RecordList() {
 		name, err := manifest.FQDN(t.zone.Name, r.Name)
 		if err != nil {
 			return nil, err

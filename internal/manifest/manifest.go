@@ -54,7 +54,18 @@ type IgnoreRule struct {
 
 // ZoneSpec is what Cloudflare holds for the zone.
 type ZoneSpec struct {
-	Records []Record `yaml:"records"`
+	// Records is nil when spec.records is missing or null, and points to
+	// a list, perhaps empty, when it is written. Presence is read from the
+	// decoded value, so that merge keys and aliases count as written.
+	Records *[]Record `yaml:"records"`
+}
+
+// RecordList returns the written records, or none.
+func (s ZoneSpec) RecordList() []Record {
+	if s.Records == nil {
+		return nil
+	}
+	return *s.Records
 }
 
 // Record is one DNS record. Pointer fields are nil when not written: a

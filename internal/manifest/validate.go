@@ -62,7 +62,7 @@ func validateZone(z *ZoneDoc) (Errors, []Warning) {
 
 	var keys []RecordKey
 	srcOf := map[string]Source{}
-	for i, r := range z.Spec.Records {
+	for i, r := range z.Spec.RecordList() {
 		src := z.RecordSources[i]
 		key, ok := validateRecord(zone, r, func(format string, args ...any) { fail(src, format, args...) })
 		if !ok {
