@@ -19,7 +19,7 @@ Measured against the API before this decision:
 
 ## Decision
 
-- The unit of ownership is the set of records that share a type and a name. When a manifest writes one record of a type and name, it declares that whole set; values it does not list are deleted, and the plan says so. A type and name the manifest does not write is left alone. `reconcile: authoritative` on a zone decides only whether unwritten types and names are deleted.
+- The unit of ownership is the set of records that share a type and a name. When a manifest writes one record of a type and name, it declares that whole set; values it does not list are deleted, and the plan says so. A type and name the manifest does not write is left alone. `reconcile: authoritative` on a zone decides only whether unwritten types and names are deleted, and only among the types cf-infra can write; records of other types are not compared until cf-infra supports their type, and the plan counts them.
 - Inside a set, records with equal content are paired; when exactly one record is left on each side, its content changes in place; otherwise records are deleted and created, and the plan shows it.
 - Manifest values are normalized by the API's rules before comparison, by one implementation shared by validation, planning and import.
 - Changes are sent in one batch per zone: deletes, `PATCH` operations for records that stay, and creations. A zone whose changes do not fit one batch is an error at plan rather than split, so that a zone is applied whole or not at all.

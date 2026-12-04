@@ -114,7 +114,7 @@ type rrKey struct{ Type, Name string }
 func Build(in Input) *Plan {
 	p := &Plan{Zone: in.Zone}
 
-	ignored, readOnly := 0, 0
+	ignored, readOnly, unsupported := 0, 0, 0
 	remoteSets := map[rrKey][]Record{}
 	var remoteOrder []rrKey
 	for _, r := range in.Remote {
@@ -124,6 +124,12 @@ func Build(in Input) *Plan {
 		}
 		if isIgnored(in, r) {
 			ignored++
+			continue
+		}
+		// Types a manifest cannot write are not compared: authoritative
+		// would delete them with no way to keep them.
+		if !manifest.SupportedType(r.Type) {
+			unsupported++
 			continue
 		}
 		k := rrKey{r.Type, r.Name}
@@ -171,6 +177,9 @@ func Build(in Input) *Plan {
 		}
 		if ignored > 0 {
 			p.Notes = append(p.Notes, fmt.Sprintf("%d %s left alone by ignore", ignored, plural(ignored, "record")))
+		}
+		if unsupported > 0 {
+			p.Notes = append(p.Notes, fmt.Sprintf("%d %s of types cf-infra does not manage %s not compared", unsupported, plural(unsupported, "record"), map[bool]string{true: "is", false: "are"}[unsupported == 1]))
 		}
 		if readOnly > 0 {
 			p.Notes = append(p.Notes, fmt.Sprintf("%d read-only %s not compared", readOnly, pluralVerb(readOnly)))

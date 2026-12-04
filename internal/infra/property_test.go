@@ -175,6 +175,7 @@ func TestApplyProperties(t *testing.T) {
 				{Type: "TXT", Name: "legacy." + zoneName, Content: "v=1"},
 				{Type: "TXT", Name: "_acme-challenge." + zoneName, Content: "token"},
 				{Type: "AAAA", Name: "worker." + zoneName, Content: "100::", Meta: cffake.Meta{ReadOnly: true}},
+				{Type: "CAA", Name: zoneName, Content: `0 issue "letsencrypt.org"`},
 			},
 			manifest: header(`reconcile:
   records: authoritative
@@ -184,7 +185,7 @@ spec:
   records:
     - { name: "@", type: A, content: 198.51.100.1 }
 `),
-			want: []string{"- TXT legacy  not in manifests", "1 record left alone by ignore", "1 read-only record is not compared"},
+			want: []string{"- TXT legacy  not in manifests", "1 record left alone by ignore", "1 read-only record is not compared", "1 record of types cf-infra does not manage is not compared"},
 		},
 		{
 			name: "additive leaves unwritten sets alone",
