@@ -407,28 +407,44 @@ func (e *Engine) planTunnel(ctx context.Context, t *Target, tunnels *tunnelCache
 	}
 }
 
-// ingressHosts are the hostnames a Tunnel's manifest routes, "*." kept.
+// ingressHosts are the hostnames a Tunnel's manifest routes, wildcards
+// kept. A rule without a hostname routes every hostname, so it is "*",
+// unless its service only answers with a status and exposes nothing.
 func ingressHosts(t *Target) []string {
 	if t.tunnelDoc == nil || t.tunnelDoc.Spec.Ingress == nil {
 		return nil
 	}
 	var out []string
 	for _, r := range *t.tunnelDoc.Spec.Ingress {
-		if r.Hostname != nil {
+		switch {
+		case r.Hostname != nil:
 			out = append(out, *r.Hostname)
+		case !strings.HasPrefix(r.Service, "http_status:"):
+			out = append(out, "*")
 		}
 	}
 	return out
 }
 
-// hostMatches reports whether an ingress hostname, perhaps a wildcard,
-// routes domain.
-func hostMatches(host, domain string) bool {
-	if host == domain {
+// hostMatches reports whether two hostname patterns, either perhaps with
+// wildcards, can name the same hostname. It errs on the side of a match:
+// a missing edge could expose a hostname, an extra one only waits. An
+// application's domain may carry a path, which is ignored.
+func hostMatches(a, b string) bool {
+	a, _, _ = strings.Cut(a, "/")
+	b, _, _ = strings.Cut(b, "/")
+	if a == b {
 		return true
 	}
-	if rest, ok := strings.CutPrefix(host, "*."); ok {
-		return strings.HasSuffix(domain, "."+rest)
+	ia, ib := strings.LastIndex(a, "*"), strings.LastIndex(b, "*")
+	sa, sb := a[ia+1:], b[ib+1:]
+	switch {
+	case ia >= 0 && ib >= 0:
+		return strings.HasSuffix(sa, sb) || strings.HasSuffix(sb, sa)
+	case ia >= 0:
+		return strings.HasSuffix(b, sa)
+	case ib >= 0:
+		return strings.HasSuffix(a, sb)
 	}
 	return false
 }

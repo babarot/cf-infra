@@ -165,3 +165,60 @@ func TestTunnelDependencies(t *testing.T) {
 		t.Errorf("dependents were sent: %s", writes)
 	}
 }
+
+func TestHostMatches(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		want bool
+	}{
+		{"grafana.example.com", "grafana.example.com", true},
+		{"grafana.example.com", "wiki.example.com", false},
+		{"*.example.com", "grafana.example.com", true},
+		{"grafana.example.com", "*.example.com", true},
+		{"*.example.com", "*.a.example.com", true},
+		{"*", "grafana.example.com", true},
+		{"grafana.example.com", "grafana.example.com/admin", true},
+		{"app-*.example.com", "app-1.example.com", true},
+		{"*.example.com", "example.org", false},
+	} {
+		if got := hostMatches(tc.a, tc.b); got != tc.want {
+			t.Errorf("hostMatches(%q, %q) = %v", tc.a, tc.b, got)
+		}
+	}
+}
+
+// TestTunnelDependencyPatterns checks edges a plain comparison of names
+// misses: a wildcard application, and a rule without a hostname that
+// routes every hostname to a service.
+func TestTunnelDependencyPatterns(t *testing.T) {
+	for _, tc := range []struct {
+		name, domain, ingress string
+		want                  bool
+	}{
+		{"wildcard application", "'*.example.com'", "    - { hostname: grafana.example.com, service: http://localhost:3000 }\n    - { service: http_status:404 }\n", true},
+		{"catch-all to a service", "grafana.example.com", "    - { service: http://localhost:3000 }\n", true},
+		{"catch-all status only", "grafana.example.com", "    - { hostname: wiki.example.com, service: http://localhost:1 }\n    - { service: http_status:404 }\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			w.fake().AddTunnel(account, "home")
+			w.accessManifest(policyDoc("allow", "  decision: allow\n  include: [{ email: a@example.com }]\n") +
+				appDoc("grafana", "  domain: "+tc.domain+"\n  policies: [allow]\n") +
+				tunnelDoc("home", tc.ingress))
+			res := w.plan()
+			var tun *Target
+			for _, x := range res.Targets {
+				if x.Kind == "Tunnel" {
+					tun = x
+				}
+			}
+			got := false
+			for _, d := range tun.deps {
+				got = got || d.Kind == "AccessApplication"
+			}
+			if got != tc.want {
+				t.Errorf("Tunnel depends on the application: %v, want %v\n%s", got, tc.want, w.out.String())
+			}
+		})
+	}
+}
