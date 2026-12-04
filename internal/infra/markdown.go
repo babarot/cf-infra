@@ -6,12 +6,7 @@ import (
 	"html"
 	"io"
 	"strings"
-	"unicode/utf8"
 )
-
-// maxCellRunes caps a table value so one long value cannot blow up a
-// comment.
-const maxCellRunes = 200
 
 // WriteMarkdown renders a plan as a comment for a pull request: the
 // summary, one collapsed block per target with a table of its changes,
@@ -78,6 +73,21 @@ func writeTargetMarkdown(b *strings.Builder, target string, changes []ChangeEntr
 	b.WriteString("| | Resource | Name | Change | Before | After |\n|---|---|---|---|---|---|\n")
 	for _, r := range rows {
 		fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %s |\n", actionSymbol(r.action), cell(r.resource), codeOrEmpty(r.name), codeOrEmpty(r.field), valueCell(r.before), valueCell(r.after))
+	}
+	for _, c := range changes {
+		if c.Target != target || len(c.UsedBy) == 0 {
+			continue
+		}
+		names := make([]string, len(c.UsedBy))
+		for i, u := range c.UsedBy {
+			names[i] = code(u.Name)
+			if !u.InManifests {
+				names[i] += " (not in manifests)"
+			} else if u.Note != "" {
+				names[i] += " (" + cell(u.Note) + ")"
+			}
+		}
+		fmt.Fprintf(b, "\n%s is used by %d applications: %s\n", code(c.Name), len(names), strings.Join(names, ", "))
 	}
 	b.WriteString("\n</details>\n")
 }
@@ -177,11 +187,9 @@ func codeOrEmpty(s string) string {
 func code(s string) string { return "<code>" + cell(s) + "</code>" }
 
 // cell escapes s for a Markdown table cell or list item: HTML special
-// characters, pipes and newlines, and cuts it at maxCellRunes.
+// characters, pipes and newlines. Values are never cut, since the part cut
+// could be the one that matters (everyone: true at the end of a list).
 func cell(s string) string {
-	if utf8.RuneCountInString(s) > maxCellRunes {
-		s = string([]rune(s)[:maxCellRunes-1]) + "…"
-	}
 	s = html.EscapeString(s)
 	s = strings.ReplaceAll(s, "|", "&#124;")
 	s = strings.ReplaceAll(s, "\r\n", "\n")

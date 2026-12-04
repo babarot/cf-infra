@@ -63,3 +63,54 @@ func TestApplyDocumentStatuses(t *testing.T) {
 		}
 	}
 }
+
+// TestDocumentTwoAccounts checks that changes of the same name in two
+// accounts carry their account, and that apply's status of each comes
+// from its own target.
+func TestDocumentTwoAccounts(t *testing.T) {
+	w := newWorld(t)
+	fake := w.fake()
+	fake.AddZone("example.org", "other")
+	in := func(acc, doc string) string {
+		return strings.Replace(doc, "{ name: allow }", "{ name: allow, account: "+acc+" }", 1)
+	}
+	w.accessManifest(in("acme", policyDoc("allow", "  decision: allow\n  include: [{ email: a@example.com }]\n")) +
+		in("other", policyDoc("allow", "  decision: allow\n  include: [{ email: b@example.com }]\n")))
+	res := w.plan()
+	fake.AccessHook = func(method, path string) (int, int, bool) {
+		if strings.Contains(path, "acc-other") {
+			return 400, 1000, false
+		}
+		return 0, 0, false
+	}
+	results, _ := w.engine().Apply(context.Background(), res)
+	got := map[string]string{}
+	for _, c := range w.engine().ApplyDocument(res, results).Changes {
+		got[c.Account] = c.Status
+	}
+	if got["acme"] != "applied" || got["other"] != "failed" {
+		t.Errorf("statuses by account: %v", got)
+	}
+}
+
+// TestDocumentPolicyReach checks that a policy's change lists every
+// application that uses it, and that markdown keeps long values whole.
+func TestDocumentPolicyReach(t *testing.T) {
+	w := newWorld(t)
+	fake := w.fake()
+	pid := fake.AddPolicy(account, map[string]any{"name": "allow", "decision": "allow", "include": []any{emailRule("old@example.com")}})
+	fake.AddApp(account, map[string]any{"name": "admin", "domain": "admin.example.com", "policies": []any{map[string]any{"id": pid, "precedence": float64(1)}}})
+	long := strings.Repeat("a", 250) + "@example.com"
+	w.accessManifest(policyDoc("allow", "  decision: allow\n  include: [{ email: "+long+" }]\n"))
+	doc := w.engine().PlanDocument(w.plan())
+	if len(doc.Changes) != 1 || len(doc.Changes[0].UsedBy) != 1 || doc.Changes[0].UsedBy[0].Name != "admin" || doc.Changes[0].UsedBy[0].InManifests {
+		t.Fatalf("used_by: %+v", doc.Changes)
+	}
+	var b strings.Builder
+	if err := doc.WriteMarkdown(&b); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), "<code>admin</code> (not in manifests)") || !strings.Contains(b.String(), long) {
+		t.Errorf("markdown:\n%s", b.String())
+	}
+}

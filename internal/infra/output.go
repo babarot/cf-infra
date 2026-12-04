@@ -47,6 +47,10 @@ type Document struct {
 	// Errors are targets left out of the plan.
 	Errors []Message `json:"errors"`
 	API    *APIUsage `json:"api,omitempty"`
+
+	// targets holds the target of each change, so apply's results are
+	// matched by target, not by a label two accounts can share.
+	targets []*Target
 }
 
 // Summary counts what the changes create, update and delete, as the text
@@ -67,6 +71,8 @@ type Summary struct {
 type ChangeEntry struct {
 	// Target is the manifest target, such as "Zone example.com".
 	Target string `json:"target"`
+	// Account is the Cloudflare account the target is in.
+	Account string `json:"account,omitempty"`
 	// Resource is dns_records, zone_setting, access_policy,
 	// access_application or tunnel_ingress.
 	Resource string   `json:"resource"`
@@ -76,6 +82,9 @@ type ChangeEntry struct {
 	Before   any      `json:"before,omitempty"`
 	After    any      `json:"after,omitempty"`
 	Details  []Detail `json:"details,omitempty"`
+	// UsedBy lists, for a policy, every application that uses it,
+	// including applications no manifest writes (ADR-002).
+	UsedBy []UsedBy `json:"used_by,omitempty"`
 
 	// Apply only: applied, failed, unknown, mismatched or skipped.
 	Status string `json:"status,omitempty"`
@@ -92,6 +101,14 @@ type Detail struct {
 	Before  any      `json:"before,omitempty"`
 	After   any      `json:"after,omitempty"`
 	Details []Detail `json:"details,omitempty"`
+}
+
+// UsedBy is an application that uses a policy.
+type UsedBy struct {
+	Name        string `json:"name"`
+	InManifests bool   `json:"in_manifests"`
+	// Note says how this plan changes the use, if it does.
+	Note string `json:"note,omitempty"`
 }
 
 // Message is a warning, a note or an error, with its target.
@@ -128,6 +145,15 @@ func (e *Engine) PlanDocument(r *PlanResult) Document {
 			continue
 		}
 		changes, warnings, notes := targetChanges(t)
+		for i := range changes {
+			changes[i].Account = targetAccount(t)
+			if t.Kind == "AccessPolicy" {
+				for _, r := range t.Reach {
+					changes[i].UsedBy = append(changes[i].UsedBy, UsedBy{Name: r.Name, InManifests: r.InManifests, Note: r.Note}) //nolint:staticcheck // fields copied one by one, so Reach can change without changing the document
+				}
+			}
+			d.targets = append(d.targets, t)
+		}
 		d.Changes = append(d.Changes, changes...)
 		for _, w := range warnings {
 			d.Warnings = append(d.Warnings, Message{Target: label, Message: w})
@@ -147,14 +173,14 @@ func (e *Engine) PlanDocument(r *PlanResult) Document {
 func (e *Engine) ApplyDocument(r *PlanResult, results []ApplyResult) Document {
 	d := e.PlanDocument(r)
 	d.Command = "apply"
-	byTarget := map[string]ApplyResult{}
+	byTarget := map[*Target]ApplyResult{}
 	for _, res := range results {
-		byTarget[res.Target.Label()] = res
+		byTarget[res.Target] = res
 	}
 	applied, failed, skipped := 0, 0, 0
 	for i := range d.Changes {
 		c := &d.Changes[i]
-		res, ok := byTarget[c.Target]
+		res, ok := byTarget[d.targets[i]]
 		switch {
 		case !ok:
 			c.Status = "skipped"
@@ -348,4 +374,12 @@ func ingressEntry(label string, p *tunnel.Plan) ChangeEntry {
 		c.Details = append(c.Details, d)
 	}
 	return c
+}
+
+// targetAccount is the account a target is in, as plan resolved it.
+func targetAccount(t *Target) string {
+	if t.account.Name != "" {
+		return t.account.Name
+	}
+	return t.zone.AccountName
 }
