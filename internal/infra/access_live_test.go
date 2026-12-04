@@ -11,11 +11,14 @@ package infra
 // time. The token needs Access: Apps and Policies Write, Access:
 // Service Tokens Read and Account Settings Read. The zone must be active,
 // and the two hostnames the test uses (cf-infra-live-a and cf-infra-live-b
-// under it) must have no DNS records, so that nothing is exposed. Only
-// objects named cf-infra-live-* are created and deleted.
+// under it) must have no DNS records, so that nothing is exposed. Each run
+// names its objects cf-infra-live-<random>-*, and deletes only objects of
+// that name, including any whose creation had an unknown outcome.
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -29,7 +32,7 @@ import (
 	"github.com/babarot/cf-infra/internal/write"
 )
 
-const livePrefix = "cf-infra-live-"
+const liveHostPrefix = "cf-infra-live-"
 
 func TestLiveAccess(t *testing.T) {
 	tokenFile, zone := os.Getenv("CFINFRA_LIVE_ACCESS_TOKEN_FILE"), os.Getenv("CFINFRA_LIVE_ACCESS_ZONE")
@@ -52,6 +55,11 @@ func TestLiveAccess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	rnd := make([]byte, 4)
+	if _, err := rand.Read(rnd); err != nil {
+		t.Fatal(err)
+	}
+	livePrefix := liveHostPrefix + hex.EncodeToString(rnd) + "-"
 	cleanup := func() {
 		for _, kind := range []string{"apps", "policies"} {
 			items, err := c.List(ctx, "accounts/"+acc.ID+"/access/"+kind, nil)
@@ -70,7 +78,6 @@ func TestLiveAccess(t *testing.T) {
 			}
 		}
 	}
-	cleanup()
 	t.Cleanup(cleanup)
 
 	ui.Disable()
@@ -100,7 +107,7 @@ func TestLiveAccess(t *testing.T) {
 			t.Fatalf("%s: apply: %v\n%s", name, err, out.String())
 		}
 	}
-	hostA, hostB := livePrefix+"a."+zone, livePrefix+"b."+zone
+	hostA, hostB := liveHostPrefix+"a."+zone, liveHostPrefix+"b."+zone
 	pol := func(include string) string {
 		return policyDoc(livePrefix+"policy", "  decision: allow\n  include:\n"+include)
 	}
@@ -135,7 +142,7 @@ func TestLiveAccess(t *testing.T) {
 	if err := json.Unmarshal(body, &obj); err != nil {
 		t.Fatal(err)
 	}
-	obj["auto_redirect_to_identity"] = !(obj["auto_redirect_to_identity"] == true)
+	obj["auto_redirect_to_identity"] = obj["auto_redirect_to_identity"] != true
 	if pols, ok := obj["policies"].([]any); ok {
 		for i, x := range pols {
 			m, _ := x.(map[string]any)
