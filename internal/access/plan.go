@@ -276,7 +276,7 @@ func BuildApp(in AppInput) *Plan {
 
 	r := found[0]
 	p.ID, p.Before = r.ID, r.Raw
-	if msg := unmanageable(in.Name, r.Raw); msg != "" {
+	if msg := Unmanageable(in.Name, r.Raw); msg != "" {
 		p.Errors = append(p.Errors, msg)
 		return p
 	}
@@ -305,7 +305,7 @@ func BuildApp(in AppInput) *Plan {
 	scalar(p, "session_duration", s.SessionDuration, r.Raw["session_duration"])
 	boolean(p, "app_launcher_visible", s.AppLauncherVisible, r.Raw["app_launcher_visible"])
 	boolean(p, "auto_redirect_to_identity", s.AutoRedirectToIdentity, r.Raw["auto_redirect_to_identity"])
-	have, msg := remotePolicyNames(r.Raw["policies"])
+	have, msg := RemotePolicyNames(r.Raw["policies"])
 	p.UsedPolicies = have
 	if msg != "" && (s.Policies != nil || len(p.Lines) > 0 || len(p.Set) > 0) {
 		// Sending such a policy back as {id, precedence} has not been
@@ -349,11 +349,11 @@ func domainMovable(raw map[string]any, domain string) string {
 	return ""
 }
 
-// remotePolicyNames returns an application's policies by name in
+// RemotePolicyNames returns an application's policies by name in
 // precedence order, and why cf-infra cannot update the application when
 // one of them is not reusable. The names come back either
 // way: the application depends on the policies it keeps.
-func remotePolicyNames(v any) ([]string, string) {
+func RemotePolicyNames(v any) ([]string, string) {
 	list, _ := v.([]any)
 	type ref struct {
 		name string
@@ -414,11 +414,11 @@ func hostnames(raw map[string]any) []string {
 	return out
 }
 
-// unmanageable says why cf-infra cannot send an application back, or "".
+// Unmanageable says why cf-infra cannot send an application back, or "".
 // Only self-hosted applications were measured, and other types hold values
 // the API does not read back (a SaaS secret), which sending the object
 // back would break. So would SCIM provisioning's credentials.
-func unmanageable(name string, raw map[string]any) string {
+func Unmanageable(name string, raw map[string]any) string {
 	if t, _ := raw["type"].(string); t != "self_hosted" {
 		return fmt.Sprintf("application %s is of type %s; cf-infra manages self-hosted applications", name, t)
 	}

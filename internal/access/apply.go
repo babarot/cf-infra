@@ -25,7 +25,7 @@ func ApplyApp(ctx context.Context, c *cf.Client, accountID string, p *Plan, ids 
 	// leave out fields (scim_config) that a read of one object returns,
 	// and the pre-send compare looks only at fields both reads have.
 	fill := func(body map[string]any) error {
-		if msg := unmanageable(p.Name, body); msg != "" {
+		if msg := Unmanageable(p.Name, body); msg != "" {
 			return fmt.Errorf("%s; nothing was sent", msg)
 		}
 		if p.PolicyNames == nil {

@@ -40,7 +40,7 @@ func NewRootCmd(version, revision string, env Env) *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
-	root.AddCommand(newValidateCmd(env), newPlanCmd(env), newApplyCmd(env))
+	root.AddCommand(newValidateCmd(env), newPlanCmd(env), newApplyCmd(env), newImportCmd(env))
 	return root
 }
 
