@@ -202,3 +202,10 @@ func TestRecordsPresence(t *testing.T) {
 		}
 	}
 }
+
+func TestTrailingSeparator(t *testing.T) {
+	set, err := Load([]string{write(t, head+"spec:\n  records: []\n---\n")})
+	if err != nil || len(set.Zones) != 1 {
+		t.Fatalf("a file ending in --- does not load: %v", err)
+	}
+}

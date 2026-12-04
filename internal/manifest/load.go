@@ -41,7 +41,9 @@ func (s Source) String() string {
 
 // Set is every document read from the manifest paths.
 type Set struct {
-	Zones []*ZoneDoc
+	Zones        []*ZoneDoc
+	Policies     []*AccessPolicyDoc
+	Applications []*AccessApplicationDoc
 }
 
 // Error is a problem in a manifest, with where it is.
@@ -141,6 +143,9 @@ func loadFile(set *Set, file string) Errors {
 			continue // an empty document
 		}
 		root := n.Content[0]
+		if root.Kind == yaml.ScalarNode && root.ShortTag() == "!!null" {
+			continue // an empty document after "---", as at the end of a file
+		}
 		src := Source{File: file, Line: root.Line}
 		var h header
 		if err := n.Load(&h); err != nil {
@@ -161,6 +166,20 @@ func loadFile(set *Set, file string) Errors {
 			doc.RecordSources = recordSources(file, root, len(doc.Spec.RecordList()))
 			doc.HasRecords = doc.Spec.Records != nil
 			set.Zones = append(set.Zones, doc)
+		case KindAccessPolicy:
+			doc := &AccessPolicyDoc{Source: src}
+			if err := n.Load(&doc.AccessPolicy, yaml.WithKnownFields()); err != nil {
+				errs = append(errs, &Error{Source: src, Message: cleanYAMLError(err)})
+				continue
+			}
+			set.Policies = append(set.Policies, doc)
+		case KindAccessApplication:
+			doc := &AccessApplicationDoc{Source: src}
+			if err := n.Load(&doc.AccessApplication, yaml.WithKnownFields()); err != nil {
+				errs = append(errs, &Error{Source: src, Message: cleanYAMLError(err)})
+				continue
+			}
+			set.Applications = append(set.Applications, doc)
 		case "":
 			errs = append(errs, &Error{Source: src, Message: "kind is missing"})
 		default:
