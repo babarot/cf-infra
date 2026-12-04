@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Accepted. Its first decision, the use of the SDK's low-level request methods, is superseded by ADR-010.
 
 ## Context
 
@@ -20,7 +20,7 @@ Read in the SDK's code (v7.16.0):
 
 ## Decision
 
-- The SDK is used through its low-level request methods with raw JSON, in one package that owns paging, the classification of responses and errors, and request counting. Errors are classified by endpoint and Cloudflare error code, never by message text.
+- The API is used with raw JSON, in one package that owns paging, the classification of responses and errors, and request counting. Errors are classified by endpoint and Cloudflare error code, never by message text. (This first used the SDK's low-level request methods; ADR-010 replaced them with `net/http`.)
 - Objects updated with `PUT` are read, changed only in the fields the manifest writes, and sent back whole. Just before sending, cf-infra reads the object again and compares it with what `plan` saw; if it changed, that target fails without a write. Application policies are compared and sent as references only.
 - When an Access application's domain changes, the hostnames the API derives from the old domain are left out of the body, because the API rejects a body that keeps them. An application whose remote destinations hold hostnames other than its domain is an error at plan when its domain changes, because leaving them out would delete them silently.
 - Every write's response is compared with the state cf-infra predicted, from one function that predicts the state after an operation. That function also drives the checks at plan and the API-side changes shown in the plan. An unexpected difference is reported as applied with a different result, not as success.
@@ -29,7 +29,7 @@ Read in the SDK's code (v7.16.0):
 
 ## Alternatives
 
-- The SDK's typed services. Rejected for comparison and write-back: they lose the absent, null and zero distinction and drop fields cf-infra does not model.
+- The SDK's typed services. Rejected for comparison and write-back: their values alone cannot tell an absent field from a null or zero one (the raw JSON they keep can, but then the typed values add nothing), and their request types drop fields cf-infra does not model.
 - Sending `PUT` with only the fields the manifest writes. Rejected: omitted fields would silently return to their defaults.
 - A fake behind a Go interface instead of HTTP. Rejected: it cannot catch a wrong path, method or query, which is where hand-built requests go wrong.
 

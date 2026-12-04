@@ -1,27 +1,53 @@
-// Package cf is the boundary to the Cloudflare API. It wraps the SDK's
-// low-level request methods and works with raw JSON, so that comparison and
-// write-back keep every field Cloudflare returns (ADR-005).
+// Package cf is the boundary to the Cloudflare API. It sends requests with
+// net/http and works with raw JSON, so that comparison and write-back keep
+// every field Cloudflare returns (ADR-005, ADR-010).
 //
-// It owns paging, the classification of errors, the retry policy of writes
-// and request counting. Domain packages build paths and bodies; they never
-// see the SDK.
+// It owns the base URL and authentication, paging, the retry policy, the
+// classification of responses and errors, and request counting. Domain
+// packages build paths and bodies; they never see HTTP.
 package cf
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
+)
 
-	"github.com/cloudflare/cloudflare-go/v7"
-	"github.com/cloudflare/cloudflare-go/v7/option"
+// DefaultBaseURL is the Cloudflare API. Only Options.BaseURL changes it;
+// no environment variable does (ADR-004).
+const DefaultBaseURL = "https://api.cloudflare.com/client/v4/"
+
+// userAgent names cf-infra in requests.
+const userAgent = "cf-infra"
+
+// Retry policy (ADR-010).
+const (
+	// defaultMaxRetries is how often a read or an idempotent write is sent
+	// again after a response that says it may be.
+	defaultMaxRetries = 2
+	// maxRateLimitRetries bounds how often a non-idempotent write is sent
+	// again after 429.
+	maxRateLimitRetries = 5
+	// maxRetryAfter is the longest Retry-After cf-infra waits. A longer one
+	// fails the request rather than hold the run.
+	maxRetryAfter = time.Minute
+	// responseHeaderTimeout bounds the wait for a response. A DNS batch of
+	// 200 operations answers within seconds.
+	responseHeaderTimeout = 2 * time.Minute
+	// requestTimeout bounds one attempt, the body included, so that a body
+	// that stops arriving does not hold the run.
+	requestTimeout = 5 * time.Minute
 )
 
 // Options configure a Client.
@@ -30,44 +56,59 @@ type Options struct {
 	// BaseURL and HTTPClient point the client at a fake API in tests.
 	BaseURL    string
 	HTTPClient *http.Client
-	// MaxRetries is the SDK's retry count for reads and idempotent writes.
-	// Negative means the SDK default. Tests set 0.
+	// MaxRetries is the retry count for reads and idempotent writes.
+	// Negative means the default. Tests set 0.
 	MaxRetries int
-	// RateLimitWait is how long a non-idempotent write waits after a 429
-	// before it is sent again, when the response names no Retry-After.
-	RateLimitWait time.Duration
+	// RetryWait is the first wait between retries, doubled each time up to
+	// 8 s, when the response names no Retry-After. Zero means 0.5 s.
+	RetryWait time.Duration
 }
 
 // Client sends requests to the Cloudflare API.
 type Client struct {
-	sdk      *cloudflare.Client
-	requests atomic.Int64
-	wait     time.Duration
+	http       *http.Client
+	base       *url.URL
+	token      string
+	maxRetries int
+	wait       time.Duration
+	requests   atomic.Int64
 }
 
 // New returns a client for opts.
 func New(opts Options) *Client {
-	c := &Client{wait: opts.RateLimitWait}
+	base := opts.BaseURL
+	if base == "" {
+		base = DefaultBaseURL
+	}
+	if !strings.HasSuffix(base, "/") {
+		base += "/"
+	}
+	u, err := url.Parse(base)
+	if err != nil {
+		panic(fmt.Sprintf("cf: base URL %q: %v", base, err))
+	}
+	c := &Client{base: u, token: opts.Token, maxRetries: opts.MaxRetries, wait: opts.RetryWait, http: opts.HTTPClient}
+	if c.maxRetries < 0 {
+		c.maxRetries = defaultMaxRetries
+	}
 	if c.wait == 0 {
-		c.wait = 2 * time.Second
+		c.wait = 500 * time.Millisecond
 	}
-	ro := []option.RequestOption{
-		option.WithAPIToken(opts.Token),
-		option.WithMiddleware(func(r *http.Request, next option.MiddlewareNext) (*http.Response, error) {
-			c.requests.Add(1)
-			return next(r)
-		}),
+	if c.http == nil {
+		t := &http.Transport{}
+		if d, ok := http.DefaultTransport.(*http.Transport); ok {
+			t = d.Clone()
+		}
+		t.ResponseHeaderTimeout = responseHeaderTimeout
+		c.http = &http.Client{Transport: t, Timeout: requestTimeout}
+	} else {
+		cp := *c.http
+		c.http = &cp
 	}
-	if opts.BaseURL != "" {
-		ro = append(ro, option.WithBaseURL(opts.BaseURL))
-	}
-	if opts.HTTPClient != nil {
-		ro = append(ro, option.WithHTTPClient(opts.HTTPClient))
-	}
-	if opts.MaxRetries >= 0 {
-		ro = append(ro, option.WithMaxRetries(opts.MaxRetries))
-	}
-	c.sdk = cloudflare.NewClient(ro...)
+	// A redirect is not followed: following a 307 or 308 sends a write's
+	// body again, outside the retry policy, and the API does not redirect.
+	// The redirect is returned as the response and fails the request.
+	c.http.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return c
 }
 
@@ -83,11 +124,9 @@ type envelope struct {
 }
 
 type resultInfo struct {
-	Page       int `json:"page"`
-	PerPage    int `json:"per_page"`
-	Count      int `json:"count"`
-	TotalCount int `json:"total_count"`
-	TotalPages int `json:"total_pages"`
+	Page    int `json:"page"`
+	PerPage int `json:"per_page"`
+	Count   int `json:"count"`
 }
 
 // Message is one entry of a response's errors.
@@ -96,14 +135,25 @@ type Message struct {
 	Message string `json:"message"`
 }
 
+// WriteMode says whether a write may be sent again.
+type WriteMode int
+
+const (
+	// Idempotent writes (PUT of a whole value, PATCH, DELETE) are sent
+	// again like reads: sending the same body again gives the same result.
+	Idempotent WriteMode = iota
+	// NonIdempotent writes (creations and DNS batches) are sent again only
+	// after 429, which says the request was not processed. A connection
+	// error, a 5xx or a 2xx whose body cannot be read gives an *Error with
+	// OutcomeUnknown.
+	NonIdempotent
+)
+
 // Get reads one object and returns its result.
 func (c *Client) Get(ctx context.Context, path string) (json.RawMessage, error) {
-	var env envelope
-	if err := c.sdk.Get(ctx, path, nil, &env); err != nil {
-		return nil, wrap(http.MethodGet, path, err)
-	}
-	if !env.Success {
-		return nil, &Error{Method: http.MethodGet, Path: path, Status: http.StatusOK, Errors: env.Errors}
+	env, err := c.do(ctx, http.MethodGet, path, nil, Idempotent)
+	if err != nil {
+		return nil, err
 	}
 	return env.Result, nil
 }
@@ -127,17 +177,13 @@ func (c *Client) List(ctx context.Context, path string, query url.Values) ([]jso
 		maps.Copy(q, query)
 		q.Set("page", strconv.Itoa(page))
 		q.Set("per_page", strconv.Itoa(perPage))
-		full := path + "?" + q.Encode()
-		var env envelope
-		if err := c.sdk.Get(ctx, full, nil, &env); err != nil {
-			return nil, wrap(http.MethodGet, path, err)
-		}
-		if !env.Success {
-			return nil, &Error{Method: http.MethodGet, Path: path, Status: http.StatusOK, Errors: env.Errors}
+		env, err := c.do(ctx, http.MethodGet, path+"?"+q.Encode(), nil, Idempotent)
+		if err != nil {
+			return nil, err
 		}
 		var items []json.RawMessage
 		if err := json.Unmarshal(env.Result, &items); err != nil {
-			return nil, fmt.Errorf("GET %s: result is not a list: %w", path, err)
+			return nil, &IncompleteError{Path: path, Reason: fmt.Sprintf("page %d: result is not a list", page)}
 		}
 		info := env.ResultInfo
 		if info == nil {
@@ -156,52 +202,160 @@ func (c *Client) List(ctx context.Context, path string, query url.Values) ([]jso
 	}
 }
 
-// WriteMode says whether a write may be sent again.
-type WriteMode int
-
-const (
-	// Idempotent writes (PUT and PATCH of a whole value) are retried by the
-	// SDK: sending the same body again gives the same result.
-	Idempotent WriteMode = iota
-	// NonIdempotent writes (creations and DNS batches) are not retried,
-	// except after 429, which says the request was not processed. A
-	// connection error or a 5xx gives an *Error with OutcomeUnknown.
-	NonIdempotent
-)
-
-// maxRateLimitRetries bounds how often a non-idempotent write is sent again
-// after 429.
-const maxRateLimitRetries = 5
-
 // Write sends a write and returns its result.
 func (c *Client) Write(ctx context.Context, method, path string, body any, mode WriteMode) (json.RawMessage, error) {
-	var opts []option.RequestOption
-	if mode == NonIdempotent {
-		opts = append(opts, option.WithMaxRetries(0))
+	env, err := c.do(ctx, method, path, body, mode)
+	if err != nil {
+		return nil, err
 	}
-	for attempt := 0; ; attempt++ {
-		var env envelope
-		err := c.sdk.Execute(ctx, method, path, body, &env, opts...)
-		if err == nil {
-			if !env.Success {
-				return nil, &Error{Method: method, Path: path, Status: http.StatusOK, Errors: env.Errors, outcome: OutcomeRejected}
-			}
-			return env.Result, nil
+	return env.Result, nil
+}
+
+// do sends a request, sends it again as the retry policy allows, and
+// returns the decoded envelope of a successful response.
+func (c *Client) do(ctx context.Context, method, path string, body any, mode WriteMode) (*envelope, error) {
+	var payload []byte
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return nil, fmt.Errorf("%s %s: body: %w", method, path, err)
 		}
-		e := wrap(method, path, err)
-		var apiErr *Error
-		if mode == NonIdempotent && errors.As(e, &apiErr) && apiErr.Status == http.StatusTooManyRequests && attempt < maxRateLimitRetries {
-			if err := sleep(ctx, apiErr.retryAfter(c.wait)); err != nil {
-				return nil, err
-			}
-			continue
+		payload = b
+	}
+	ref, err := url.Parse(path)
+	if err != nil {
+		return nil, fmt.Errorf("%s %s: %w", method, path, err)
+	}
+	target := c.base.ResolveReference(ref).String()
+	// The path in errors leaves out the query, as the callers name it.
+	name, _, _ := strings.Cut(path, "?")
+
+	for attempt := 0; ; attempt++ {
+		env, e := c.send(ctx, method, target, name, payload, mode)
+		if e == nil {
+			return env, nil
+		}
+		apiErr, ok := errors.AsType[*Error](e)
+		if !ok {
+			return nil, e // the context ended
+		}
+		wait, retry := c.retry(apiErr, mode, attempt)
+		if !retry {
+			return nil, apiErr
+		}
+		if wait > maxRetryAfter {
+			apiErr.Cause = fmt.Errorf("the API asks to retry after %s, longer than cf-infra waits", wait)
+			return nil, apiErr
+		}
+		if err := sleep(ctx, wait); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// retry decides whether a failed request is sent again, and after how
+// long.
+func (c *Client) retry(e *Error, mode WriteMode, attempt int) (time.Duration, bool) {
+	if mode == NonIdempotent {
+		if e.Status != http.StatusTooManyRequests || attempt >= maxRateLimitRetries {
+			return 0, false
+		}
+	} else {
+		if attempt >= c.maxRetries {
+			return 0, false
+		}
+		switch {
+		case e.Status == 0 && e.Cause != nil && !e.decode:
+		case e.Status == http.StatusRequestTimeout, e.Status == http.StatusTooManyRequests, e.Status >= 500:
+		default:
+			// 409 is not retried: on the endpoints cf-infra writes it says the
+			// object conflicts, which a second request does not change.
+			return 0, false
+		}
+	}
+	if d, ok := e.retryAfter(); ok {
+		return d, true
+	}
+	d := min(c.wait<<attempt, 8*time.Second)
+	if q := d / 4; q > 0 {
+		d -= time.Duration(rand.Int64N(int64(q)))
+	}
+	return d, true
+}
+
+// send sends one request and classifies its response.
+func (c *Client) send(ctx context.Context, method, target, name string, payload []byte, mode WriteMode) (*envelope, error) {
+	var body io.Reader
+	if payload != nil {
+		body = bytes.NewReader(payload)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, target, body)
+	if err != nil {
+		return nil, fmt.Errorf("%s %s: %w", method, name, err)
+	}
+	if mode == NonIdempotent {
+		// Without GetBody the transport cannot rewind the body, so it cannot
+		// resend the request on its own (on some HTTP/2 stream errors, for
+		// example). Only the 429 rule in do sends it again.
+		req.GetBody = nil
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", userAgent)
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+
+	c.requests.Add(1)
+	res, err := c.http.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		// The URL holds IDs and the query; the error names the path instead.
+		if u, ok := errors.AsType[*url.Error](err); ok {
+			err = u.Err
+		}
+		return nil, &Error{Method: method, Path: name, Cause: err, outcome: OutcomeUnknown}
+	}
+	defer func() { _ = res.Body.Close() }()
+	raw, err := io.ReadAll(res.Body)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		// The status arrived, the body did not: a write may have been applied.
+		return nil, &Error{Method: method, Path: name, Status: res.StatusCode, Cause: fmt.Errorf("the response body cannot be read: %w", err), decode: true, outcome: unknownIfWrite(method), header: res.Header}
+	}
+
+	var env envelope
+	decodeErr := json.Unmarshal(raw, &env)
+	if res.StatusCode < 200 || res.StatusCode > 299 {
+		e := &Error{Method: method, Path: name, Status: res.StatusCode, outcome: OutcomeRejected, header: res.Header}
+		if decodeErr == nil {
+			e.Errors = env.Errors
 		}
 		// A 5xx to a write may have been applied on the server.
-		if errors.As(e, &apiErr) && apiErr.Status >= 500 {
-			apiErr.outcome = OutcomeUnknown
+		if res.StatusCode >= 500 {
+			e.outcome = unknownIfWrite(method)
 		}
 		return nil, e
 	}
+	if decodeErr != nil {
+		// A 2xx whose body is not the API's JSON: a write was likely applied.
+		return nil, &Error{Method: method, Path: name, Status: res.StatusCode, Cause: fmt.Errorf("the response is not the API's JSON: %w", decodeErr), decode: true, outcome: unknownIfWrite(method), header: res.Header}
+	}
+	if !env.Success {
+		return nil, &Error{Method: method, Path: name, Status: res.StatusCode, Errors: env.Errors, outcome: OutcomeRejected, header: res.Header}
+	}
+	return &env, nil
+}
+
+func unknownIfWrite(method string) Outcome {
+	if method == http.MethodGet {
+		return OutcomeRejected
+	}
+	return OutcomeUnknown
 }
 
 func sleep(ctx context.Context, d time.Duration) error {
@@ -222,19 +376,22 @@ const (
 	// OutcomeRejected: the API answered with an error; nothing was applied.
 	OutcomeRejected Outcome = iota
 	// OutcomeUnknown: whether the write was applied is not known (no
-	// response, or a 5xx).
+	// response, a 5xx, or a response that cannot be read).
 	OutcomeUnknown
 )
 
-// Error is an error response, or a request that got no response.
+// Error is an error response, a response that cannot be read, or a request
+// that got no response.
 type Error struct {
 	Method string
 	Path   string
 	// Status is the HTTP status; 0 when no response arrived.
 	Status int
 	Errors []Message
-	// Cause is the transport error when no response arrived.
+	// Cause is the transport error when no response arrived, or why the
+	// response could not be read.
 	Cause   error
+	decode  bool
 	outcome Outcome
 	header  http.Header
 }
@@ -243,14 +400,18 @@ func (e *Error) Error() string {
 	if e.Status == 0 {
 		return fmt.Sprintf("%s %s: no response: %v", e.Method, e.Path, e.Cause)
 	}
+	s := fmt.Sprintf("%s %s: HTTP %d", e.Method, e.Path, e.Status)
 	var msgs []string
 	for _, m := range e.Errors {
 		msgs = append(msgs, fmt.Sprintf("%s (code %d)", m.Message, m.Code))
 	}
-	if len(msgs) == 0 {
-		return fmt.Sprintf("%s %s: HTTP %d", e.Method, e.Path, e.Status)
+	if len(msgs) > 0 {
+		s += ": " + strings.Join(msgs, "; ")
 	}
-	return fmt.Sprintf("%s %s: HTTP %d: %s", e.Method, e.Path, e.Status, strings.Join(msgs, "; "))
+	if e.Cause != nil {
+		s += ": " + e.Cause.Error()
+	}
+	return s
 }
 
 func (e *Error) Unwrap() error { return e.Cause }
@@ -268,33 +429,34 @@ func (e *Error) HasCode(code int) bool {
 	return false
 }
 
-func (e *Error) retryAfter(def time.Duration) time.Duration {
-	if s := e.header.Get("Retry-After"); s != "" {
-		if n, err := strconv.Atoi(s); err == nil && n >= 0 {
-			return time.Duration(n) * time.Second
+// retryAfter reads Retry-After-Ms, then Retry-After in seconds or as an
+// HTTP date.
+func (e *Error) retryAfter() (time.Duration, bool) {
+	if e.header == nil {
+		return 0, false
+	}
+	// A value past what cf-infra waits is capped before the conversion,
+	// which would overflow for a huge one.
+	capped := func(n float64, unit time.Duration) time.Duration {
+		if n*float64(unit) > float64(maxRetryAfter) {
+			return maxRetryAfter + time.Second
+		}
+		return time.Duration(n * float64(unit))
+	}
+	if v := e.header.Get("Retry-After-Ms"); v != "" {
+		if n, err := strconv.ParseFloat(v, 64); err == nil && n >= 0 {
+			return capped(n, time.Millisecond), true
 		}
 	}
-	return def
-}
-
-// wrap turns an SDK error into an *Error. A context error is returned as
-// is, so that an interrupted run is not reported as a failed request.
-func wrap(method, path string, err error) error {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return err
-	}
-	if apiErr, ok := errors.AsType[*cloudflare.Error](err); ok {
-		e := &Error{Method: method, Path: path, Status: apiErr.StatusCode, outcome: OutcomeRejected}
-		var body envelope
-		if json.Unmarshal([]byte(apiErr.JSON.RawJSON()), &body) == nil {
-			e.Errors = body.Errors
+	if v := e.header.Get("Retry-After"); v != "" {
+		if n, err := strconv.ParseFloat(v, 64); err == nil && n >= 0 {
+			return capped(n, time.Second), true
 		}
-		if apiErr.Response != nil {
-			e.header = apiErr.Response.Header
+		if t, err := http.ParseTime(v); err == nil {
+			return max(0, time.Until(t)), true
 		}
-		return e
 	}
-	return &Error{Method: method, Path: path, Cause: err, outcome: OutcomeUnknown}
+	return 0, false
 }
 
 // IncompleteError says a listing could not be read whole.

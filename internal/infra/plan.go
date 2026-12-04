@@ -336,6 +336,9 @@ func describe(err error) string {
 		if len(msgs) > 0 {
 			s += ": " + strings.Join(msgs, "; ")
 		}
+		if apiErr.Cause != nil {
+			s += ": " + apiErr.Cause.Error()
+		}
 		if apiErr.Status == 403 {
 			s += ". The token may lack the permission"
 		}

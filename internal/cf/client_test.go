@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,7 +18,7 @@ func serve(t *testing.T, h http.HandlerFunc) *Client {
 	t.Helper()
 	s := httptest.NewServer(h)
 	t.Cleanup(s.Close)
-	return New(Options{Token: "t", BaseURL: s.URL + "/", MaxRetries: 0, RateLimitWait: time.Millisecond})
+	return New(Options{Token: "t", BaseURL: s.URL + "/", MaxRetries: 0, RetryWait: time.Millisecond})
 }
 
 func reply(w http.ResponseWriter, status int, v map[string]any) {
@@ -106,5 +108,144 @@ func TestNoResponseIsUnknown(t *testing.T) {
 	var e *Error
 	if !errors.As(err, &e) || e.Status != 0 || e.Outcome() != OutcomeUnknown {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// script answers each request with the next of steps and records what it
+// was sent.
+type script struct {
+	t      *testing.T
+	steps  []func(w http.ResponseWriter)
+	bodies []string
+	header []http.Header
+}
+
+func (s *script) client(retries int) *Client {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		s.bodies = append(s.bodies, string(b))
+		s.header = append(s.header, r.Header.Clone())
+		if len(s.steps) == 0 {
+			s.t.Errorf("unexpected request %d", len(s.bodies))
+			w.WriteHeader(500)
+			return
+		}
+		step := s.steps[0]
+		s.steps = s.steps[1:]
+		step(w)
+	}))
+	s.t.Cleanup(srv.Close)
+	return New(Options{Token: "secret", BaseURL: srv.URL, MaxRetries: retries, RetryWait: time.Millisecond})
+}
+
+func status(code int, body string, header ...string) func(http.ResponseWriter) {
+	return func(w http.ResponseWriter) {
+		for i := 0; i+1 < len(header); i += 2 {
+			w.Header().Set(header[i], header[i+1])
+		}
+		w.WriteHeader(code)
+		_, _ = io.WriteString(w, body)
+	}
+}
+
+const ok200 = `{"success":true,"errors":[],"result":{"id":"x"}}`
+
+func TestReadsAreRetried(t *testing.T) {
+	s := &script{t: t, steps: []func(http.ResponseWriter){status(503, "<html>bad gateway</html>"), status(429, "", "Retry-After", "0"), status(200, ok200)}}
+	if _, err := s.client(2).Get(context.Background(), "zones/z"); err != nil || len(s.bodies) != 3 {
+		t.Fatalf("a read is retried after 5xx and 429: %v, %d requests", err, len(s.bodies))
+	}
+	h := s.header[0]
+	if h.Get("Authorization") != "Bearer secret" || h.Get("User-Agent") != "cf-infra" {
+		t.Errorf("headers: %v", h)
+	}
+}
+
+func TestReadRetriesAreBounded(t *testing.T) {
+	s := &script{t: t, steps: []func(http.ResponseWriter){status(503, ""), status(503, ""), status(503, "")}}
+	_, err := s.client(2).Get(context.Background(), "zones/z")
+	if e, ok := errors.AsType[*Error](err); !ok || e.Status != 503 || len(s.bodies) != 3 {
+		t.Fatalf("got %v after %d requests", err, len(s.bodies))
+	}
+}
+
+func TestConflictIsNotRetried(t *testing.T) {
+	s := &script{t: t, steps: []func(http.ResponseWriter){status(409, `{"success":false,"errors":[{"code":1000,"message":"conflict"}]}`)}}
+	_, err := s.client(2).Write(context.Background(), "PUT", "x", map[string]any{"a": 1}, Idempotent)
+	if e, ok := errors.AsType[*Error](err); !ok || !e.HasCode(1000) || e.Outcome() != OutcomeRejected || len(s.bodies) != 1 {
+		t.Fatalf("got %v after %d requests", err, len(s.bodies))
+	}
+}
+
+func TestNonIdempotentWriteResendsTheSameBodyAfter429(t *testing.T) {
+	s := &script{t: t, steps: []func(http.ResponseWriter){status(429, "<html>error code: 1015</html>", "Retry-After-Ms", "1"), status(200, ok200)}}
+	if _, err := s.client(2).Write(context.Background(), "POST", "x", map[string]any{"a": 1}, NonIdempotent); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.bodies) != 2 || s.bodies[0] != s.bodies[1] || s.bodies[0] != `{"a":1}` {
+		t.Errorf("bodies %q", s.bodies)
+	}
+}
+
+func TestUnreadableSuccessIsUnknownForWrites(t *testing.T) {
+	s := &script{t: t, steps: []func(http.ResponseWriter){status(200, "<html>ok</html>")}}
+	_, err := s.client(2).Write(context.Background(), "POST", "x", map[string]any{}, NonIdempotent)
+	e, ok := errors.AsType[*Error](err)
+	if !ok || e.Status != 200 || e.Outcome() != OutcomeUnknown || !strings.Contains(e.Error(), "not the API's JSON") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestLongRetryAfterFails(t *testing.T) {
+	s := &script{t: t, steps: []func(http.ResponseWriter){status(429, "", "Retry-After", "3600")}}
+	_, err := s.client(2).Get(context.Background(), "x")
+	if err == nil || !strings.Contains(err.Error(), "longer than cf-infra waits") || len(s.bodies) != 1 {
+		t.Fatalf("got %v after %d requests", err, len(s.bodies))
+	}
+}
+
+func TestCancelDuringWait(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &script{t: t, steps: []func(http.ResponseWriter){func(w http.ResponseWriter) { cancel(); status(429, "", "Retry-After", "30")(w) }}}
+	_, err := s.client(2).Get(ctx, "x")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// TestEnvironmentIsNotRead checks that only Options configure the client:
+// an SDK once read CLOUDFLARE_BASE_URL and CLOUDFLARE_API_KEY (ADR-010).
+func TestEnvironmentIsNotRead(t *testing.T) {
+	t.Setenv("CLOUDFLARE_BASE_URL", "http://127.0.0.1:1/")
+	t.Setenv("CLOUDFLARE_API_KEY", "legacy")
+	t.Setenv("CLOUDFLARE_EMAIL", "someone@example.com")
+	if c := New(Options{Token: "t"}); c.base.String() != DefaultBaseURL {
+		t.Errorf("base URL %s", c.base)
+	}
+	s := &script{t: t, steps: []func(http.ResponseWriter){status(200, ok200)}}
+	if _, err := s.client(0).Get(context.Background(), "x"); err != nil {
+		t.Fatal(err)
+	}
+	if h := s.header[0]; h.Get("X-Auth-Key") != "" || h.Get("X-Auth-Email") != "" {
+		t.Errorf("legacy auth headers were sent: %v", h)
+	}
+}
+
+func TestRedirectIsNotFollowed(t *testing.T) {
+	for _, mode := range []WriteMode{NonIdempotent, Idempotent} {
+		s := &script{t: t, steps: []func(http.ResponseWriter){status(307, "", "Location", "/elsewhere")}}
+		_, err := s.client(0).Write(context.Background(), "PUT", "x", map[string]any{"a": 1}, mode)
+		if e, ok := errors.AsType[*Error](err); !ok || e.Status != 307 || len(s.bodies) != 1 {
+			t.Fatalf("mode %d: a redirected write is sent once and fails: %v, %d requests", mode, err, len(s.bodies))
+		}
+	}
+}
+
+func TestHugeRetryAfterFails(t *testing.T) {
+	for _, v := range []string{"1e30", "Inf"} {
+		s := &script{t: t, steps: []func(http.ResponseWriter){status(429, "", "Retry-After", v)}}
+		if _, err := s.client(2).Get(context.Background(), "x"); err == nil || len(s.bodies) != 1 {
+			t.Errorf("Retry-After %s: %v after %d requests", v, err, len(s.bodies))
+		}
 	}
 }
