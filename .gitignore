@@ -1,0 +1,5 @@
+*.out
+*.test
+/cf-infra
+/coverage.out
+/dist/
