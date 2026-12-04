@@ -3,47 +3,15 @@ package dns
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 
 	"github.com/babarot/cf-infra/internal/cf"
+	"github.com/babarot/cf-infra/internal/write"
 )
-
-// Result is the outcome of one write (ADR-005).
-type Result int
-
-const (
-	// Failed: nothing was applied.
-	Failed Result = iota
-	// Succeeded: applied as sent, with the changes the plan showed as
-	// implied.
-	Succeeded
-	// Mismatched: applied, but the response differs from what was predicted.
-	Mismatched
-	// Unknown: whether it was applied is not known.
-	Unknown
-)
-
-func (r Result) String() string {
-	switch r {
-	case Succeeded:
-		return "succeeded"
-	case Mismatched:
-		return "applied with a different result"
-	case Unknown:
-		return "unknown"
-	}
-	return "failed"
-}
 
 // Outcome is the result of a zone's batch.
-type Outcome struct {
-	Result Result
-	Err    error
-	// Mismatches says where the response differs from the prediction.
-	Mismatches []string
-}
+type Outcome = write.Outcome
 
 type batchBody struct {
 	Deletes []idOnly `json:"deletes,omitempty"`
@@ -66,7 +34,7 @@ type batchResult struct {
 // It is not retried except after 429.
 func Apply(ctx context.Context, c *cf.Client, zoneID string, p *Plan) Outcome {
 	if !p.HasChanges() {
-		return Outcome{Result: Succeeded}
+		return Outcome{Result: write.Succeeded}
 	}
 	body := batchBody{Patches: p.Batch.Patches, Posts: p.Batch.Posts}
 	for _, id := range p.Batch.Deletes {
@@ -74,23 +42,16 @@ func Apply(ctx context.Context, c *cf.Client, zoneID string, p *Plan) Outcome {
 	}
 	raw, err := c.Write(ctx, http.MethodPost, "zones/"+zoneID+"/dns_records/batch", body, cf.NonIdempotent)
 	if err != nil {
-		var apiErr *cf.Error
-		if errors.As(err, &apiErr) && apiErr.Outcome() == cf.OutcomeRejected {
-			return Outcome{Result: Failed, Err: err}
-		}
-		if errors.Is(err, context.Canceled) {
-			return Outcome{Result: Unknown, Err: err}
-		}
-		return Outcome{Result: Unknown, Err: err}
+		return write.FromError(err)
 	}
 	var res batchResult
 	if err := json.Unmarshal(raw, &res); err != nil {
-		return Outcome{Result: Mismatched, Err: fmt.Errorf("the batch response cannot be read: %w", err)}
+		return Outcome{Result: write.Mismatched, Err: fmt.Errorf("the batch response cannot be read: %w", err)}
 	}
 	if m := verify(p, res); len(m) > 0 {
-		return Outcome{Result: Mismatched, Mismatches: m}
+		return Outcome{Result: write.Mismatched, Mismatches: m}
 	}
-	return Outcome{Result: Succeeded}
+	return Outcome{Result: write.Succeeded}
 }
 
 // verify compares the batch's response with the predicted records.

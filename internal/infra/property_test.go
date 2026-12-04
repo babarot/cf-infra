@@ -13,6 +13,7 @@ import (
 	"github.com/babarot/cf-infra/internal/cffake"
 	"github.com/babarot/cf-infra/internal/dns"
 	"github.com/babarot/cf-infra/internal/ui"
+	"github.com/babarot/cf-infra/internal/write"
 )
 
 // zoneName is the zone the cases are written for. Against the real API it
@@ -298,7 +299,7 @@ spec:
 				t.Fatalf("apply: %v\n%s", err, w.out.String())
 			}
 			for _, r := range results {
-				if r.Outcome.Result != dns.Succeeded {
+				if r.Outcome.Result != write.Succeeded {
 					t.Fatalf("%s: %s %v %v", r.Target.Label(), r.Outcome.Result, r.Outcome.Err, r.Outcome.Mismatches)
 				}
 			}
@@ -406,7 +407,7 @@ func TestApplyUnknownOutcome(t *testing.T) {
 	res := w.plan()
 	fake.BatchHook = func() (int, int, bool) { return 502, 0, true }
 	results, err := w.engine().Apply(context.Background(), res)
-	if err == nil || len(results) != 1 || results[0].Outcome.Result != dns.Unknown {
+	if err == nil || len(results) != 1 || results[0].Outcome.Result != write.Unknown {
 		t.Fatalf("want an unknown outcome, got %v %+v", err, results)
 	}
 	fake.BatchHook = nil
@@ -428,7 +429,7 @@ func TestApplyRejectedBatch(t *testing.T) {
 	res := w.plan()
 	fake.BatchHook = func() (int, int, bool) { return 400, 81058, false }
 	results, err := w.engine().Apply(context.Background(), res)
-	if err == nil || results[0].Outcome.Result != dns.Failed {
+	if err == nil || results[0].Outcome.Result != write.Failed {
 		t.Fatalf("want a failed outcome, got %v %+v", err, results)
 	}
 	if len(w.state()) != 0 {

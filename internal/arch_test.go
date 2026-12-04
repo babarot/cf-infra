@@ -11,8 +11,8 @@ import (
 // keeps the same rule in AGENTS.md without a test; this test enforces it.
 var layers = map[string]int{
 	"cf": 1, "ui": 1,
-	"manifest": 2,
-	"resolve":  3, "dns": 3,
+	"manifest": 2, "write": 2,
+	"resolve": 3, "dns": 3,
 	"infra": 5,
 }
 

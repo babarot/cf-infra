@@ -8,6 +8,7 @@ import (
 
 	"github.com/babarot/cf-infra/internal/dns"
 	"github.com/babarot/cf-infra/internal/ui"
+	"github.com/babarot/cf-infra/internal/write"
 )
 
 // ErrApplyFailed says some write did not succeed; the outcome has been
@@ -17,7 +18,7 @@ var ErrApplyFailed = errors.New("apply had errors")
 // ApplyResult is the outcome of each target apply ran.
 type ApplyResult struct {
 	Target  *Target
-	Outcome dns.Outcome
+	Outcome write.Outcome
 }
 
 // ConfirmTitle is the question apply asks.
@@ -46,10 +47,10 @@ func (e *Engine) Apply(ctx context.Context, res *PlanResult) ([]ApplyResult, err
 		n := c + u + d
 		label := t.Label()
 		switch out.Result {
-		case dns.Succeeded:
+		case write.Succeeded:
 			applied += n
 			p.Progress(fmt.Sprintf("%s%s %s  %s  %s", ui.IndentRoot, ui.Icon(ui.IconSuccess), label, ui.Dim.Render(fmt.Sprintf("%.1fs", took)), "records: "+plural(n, "change")+" applied"))
-		case dns.Mismatched:
+		case write.Mismatched:
 			applied += n
 			p.Progress(fmt.Sprintf("%s%s %s  %s  %s", ui.IndentRoot, ui.Icon(ui.IconWarning), ui.Bold.Render(label), ui.Dim.Render(fmt.Sprintf("%.1fs", took)), ui.Yellow.Render("records: applied with a different result")))
 			detail := strings.Join(out.Mismatches, "\n")
@@ -58,7 +59,7 @@ func (e *Engine) Apply(ctx context.Context, res *PlanResult) ([]ApplyResult, err
 			}
 			p.ErrorReport(label, detail+"\nRun plan to see the records as they are.")
 			failed++
-		case dns.Unknown:
+		case write.Unknown:
 			p.Progress(fmt.Sprintf("%s%s %s  %s  %s", ui.IndentRoot, ui.Icon(ui.IconError), ui.Bold.Render(label), ui.Dim.Render(fmt.Sprintf("%.1fs", took)), ui.Red.Render("records: unknown")))
 			p.ErrorReport(label, describe(out.Err)+"\nThe batch may or may not have been applied. Run plan to see the records as they are.")
 			failed++
