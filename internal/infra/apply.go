@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 
+	"github.com/babarot/cf-infra/internal/access"
 	"github.com/babarot/cf-infra/internal/dns"
 	"github.com/babarot/cf-infra/internal/ui"
 	"github.com/babarot/cf-infra/internal/write"
@@ -31,10 +33,16 @@ type Op struct {
 type ApplyResult struct {
 	Target *Target
 	Ops    []Op
+	// Blocked names the target this one depends on that did not succeed;
+	// the target was not run (ADR-006).
+	Blocked *Target
 }
 
 // Stopped returns the write that did not succeed, if any.
 func (r ApplyResult) Stopped() (Op, bool) {
+	if r.Blocked != nil {
+		return Op{Name: "not run", Outcome: write.Outcome{Result: write.Failed}}, true
+	}
 	for _, op := range r.Ops {
 		if op.Outcome.Result != write.Succeeded {
 			return op, true
@@ -58,12 +66,32 @@ func (e *Engine) Apply(ctx context.Context, res *PlanResult) ([]ApplyResult, err
 	p.Separator()
 	var results []ApplyResult
 	applied, failed := 0, 0
+	ok := map[*Target]bool{}
+	ids := policyIDs(res)
 	for _, t := range res.Changed() {
 		if ctx.Err() != nil {
 			return results, context.Canceled
 		}
+		var blocked *Target
+		for _, d := range t.deps {
+			if d.HasChanges() && !ok[d] {
+				blocked = d
+				break
+			}
+		}
+		if blocked != nil {
+			results = append(results, ApplyResult{Target: t, Blocked: blocked})
+			p.Progress(fmt.Sprintf("%s%s %s  %s", ui.IndentRoot, ui.Icon(ui.IconError), ui.Bold.Render(t.Label()), ui.Red.Render("not run: "+blocked.Label()+" did not succeed")))
+			failed++
+			continue
+		}
 		began := e.now()
-		r := e.applyZone(ctx, t)
+		var r ApplyResult
+		if t.Access != nil {
+			r = e.applyAccess(ctx, t, ids)
+		} else {
+			r = e.applyZone(ctx, t)
+		}
 		took := e.now().Sub(began).Seconds()
 		results = append(results, r)
 		for _, op := range r.Ops {
@@ -71,9 +99,15 @@ func (e *Engine) Apply(ctx context.Context, res *PlanResult) ([]ApplyResult, err
 				applied += op.Changes
 			}
 		}
-		e.reportZone(t, r, took)
+		if t.Access != nil {
+			e.reportAccess(t, r, took)
+		} else {
+			e.reportZone(t, r, took)
+		}
 		if _, stopped := r.Stopped(); stopped {
 			failed++
+		} else {
+			ok[t] = true
 		}
 	}
 	msg := fmt.Sprintf("Apply complete! %s applied.", plural(applied, "change"))
@@ -168,4 +202,75 @@ func recordChanges(r ApplyResult) int {
 		}
 	}
 	return 0
+}
+
+// policyIDs maps each account's policy names to the IDs plan resolved.
+// apply adds the policies it creates.
+func policyIDs(res *PlanResult) map[string]map[string]string {
+	ids := map[string]map[string]string{}
+	for _, t := range res.Targets {
+		if t.Access == nil || t.Err != nil {
+			continue
+		}
+		m := ids[t.account.ID]
+		if m == nil {
+			m = map[string]string{}
+			ids[t.account.ID] = m
+		}
+		maps.Copy(m, t.Access.PolicyIDs)
+	}
+	return ids
+}
+
+func (e *Engine) applyAccess(ctx context.Context, t *Target, ids map[string]map[string]string) ApplyResult {
+	r := ApplyResult{Target: t}
+	name := "update"
+	if t.Access.Create {
+		name = "create"
+	}
+	c, u, d := t.Access.Counts()
+	var out write.Outcome
+	if t.policy != nil {
+		var id string
+		out, id = access.ApplyPolicy(ctx, e.Client, t.account.ID, t.Access)
+		if id != "" && out.Result.Applied() {
+			if ids[t.account.ID] == nil {
+				ids[t.account.ID] = map[string]string{}
+			}
+			ids[t.account.ID][t.Name] = id
+		}
+	} else {
+		out = access.ApplyApp(ctx, e.Client, t.account.ID, t.Access, ids[t.account.ID])
+	}
+	r.Ops = append(r.Ops, Op{Name: name, Changes: c + u + d, Outcome: out})
+	return r
+}
+
+func (e *Engine) reportAccess(t *Target, r ApplyResult, took float64) {
+	p := e.Printer
+	label := t.Label()
+	op := r.Ops[0]
+	done := "updated"
+	if t.Access.Create {
+		done = "created"
+	}
+	timing := ui.Dim.Render(fmt.Sprintf("%.1fs", took))
+	switch op.Outcome.Result {
+	case write.Succeeded:
+		p.Progress(fmt.Sprintf("%s%s %s  %s  %s", ui.IndentRoot, ui.Icon(ui.IconSuccess), label, timing, done))
+		return
+	case write.Mismatched:
+		p.Progress(fmt.Sprintf("%s%s %s  %s  %s", ui.IndentRoot, ui.Icon(ui.IconWarning), ui.Bold.Render(label), timing, ui.Yellow.Render(done+" with a different result")))
+		detail := strings.Join(op.Outcome.Mismatches, "\n")
+		if op.Outcome.Err != nil {
+			detail = op.Outcome.Err.Error()
+		}
+		p.ErrorReport(label, detail+"\nIt was applied, but not as sent. Targets that depend on it were not run.")
+	case write.Unknown:
+		p.Progress(fmt.Sprintf("%s%s %s  %s  %s", ui.IndentRoot, ui.Icon(ui.IconError), ui.Bold.Render(label), timing, ui.Red.Render("unknown")))
+		p.ErrorReport(label, describe(op.Outcome.Err)+"\nIt may or may not have been applied. Targets that depend on it were not run. Run plan to see it as it is.")
+	default:
+		p.Progress(fmt.Sprintf("%s%s %s  %s  %s", ui.IndentRoot, ui.Icon(ui.IconError), ui.Bold.Render(label), timing, ui.Red.Render("failed")))
+		p.ErrorReport(label, describe(op.Outcome.Err)+"\nIt was not applied. Targets that depend on it were not run.")
+	}
 }

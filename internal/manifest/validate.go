@@ -31,6 +31,7 @@ func Validate(set *Set) (Errors, []Warning) {
 			seen[key] = z.Source
 		}
 	}
+	errs = append(errs, validateAccess(set)...)
 	return errs, warns
 }
 

@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/babarot/cf-infra/internal/access"
 	"github.com/babarot/cf-infra/internal/cf"
 	"github.com/babarot/cf-infra/internal/dns"
 	"github.com/babarot/cf-infra/internal/manifest"
@@ -53,6 +54,17 @@ type Target struct {
 	doc  *manifest.ZoneDoc
 	zone resolve.Zone
 
+	policy  *manifest.AccessPolicyDoc
+	app     *manifest.AccessApplicationDoc
+	account resolve.Account
+	// Access is the plan of a policy or an application.
+	Access *access.Plan
+	// Reach lists, for a policy, the applications that use it.
+	Reach []Reach
+	// deps are the targets that must succeed before this one runs
+	// (ADR-006).
+	deps []*Target
+
 	DNS *dns.Plan
 	// Settings is never nil once the target is planned.
 	Settings *zonesetting.Plan
@@ -66,12 +78,28 @@ func (t *Target) Label() string { return t.Kind + " " + t.Name }
 
 // HasChanges reports whether the target is planned and changes something.
 func (t *Target) HasChanges() bool {
-	return t.Err == nil && (t.DNS.HasChanges() || t.Settings.HasChanges())
+	return t.Err == nil && (t.DNS.HasChanges() || t.Settings.HasChanges() || t.Access.HasChanges())
 }
+
+// Reach is an application that uses a policy.
+type Reach struct {
+	Name string
+	// InManifests says an AccessApplication writes it.
+	InManifests bool
+	// Note says how this plan changes the use, if it does.
+	Note string
+}
+
+// rank orders kinds for plan and apply: protection before exposure
+// (ADR-006).
+var rank = map[string]int{manifest.KindAccessPolicy: 0, manifest.KindAccessApplication: 1, manifest.KindZone: 3}
 
 // Counts returns how many things the target creates, updates and deletes.
 // A setting that changes is an update.
 func (t *Target) Counts() (create, update, del int) {
+	if t.Access != nil {
+		return t.Access.Counts()
+	}
 	if t.DNS != nil {
 		create, update, del = t.DNS.Counts()
 	}
@@ -152,8 +180,19 @@ func (e *Engine) Plan(ctx context.Context, paths []string) (*PlanResult, error) 
 	for _, z := range set.Zones {
 		res.Targets = append(res.Targets, &Target{Kind: manifest.KindZone, Name: strings.TrimSuffix(strings.ToLower(z.Metadata.Name), "."), doc: z})
 	}
-	// Zones run last in apply order; among them, by name.
-	sort.SliceStable(res.Targets, func(i, j int) bool { return res.Targets[i].Name < res.Targets[j].Name })
+	for _, d := range set.Policies {
+		res.Targets = append(res.Targets, &Target{Kind: manifest.KindAccessPolicy, Name: d.Metadata.Name, policy: d})
+	}
+	for _, d := range set.Applications {
+		res.Targets = append(res.Targets, &Target{Kind: manifest.KindAccessApplication, Name: d.Metadata.Name, app: d})
+	}
+	sort.SliceStable(res.Targets, func(i, j int) bool {
+		a, b := res.Targets[i], res.Targets[j]
+		if rank[a.Kind] != rank[b.Kind] {
+			return rank[a.Kind] < rank[b.Kind]
+		}
+		return a.Name < b.Name
+	})
 	if len(res.Targets) == 0 {
 		p.Message("\nNo targets found in the manifests.")
 		return res, nil
@@ -168,14 +207,20 @@ func (e *Engine) Plan(ctx context.Context, paths []string) (*PlanResult, error) 
 	}
 	report := func(t *Target) { p.Progress(fetchRow(t, width)) }
 
-	zones, err := resolve.Zones(ctx, e.Client)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, context.Canceled
+	var zones []resolve.Zone
+	if len(set.Zones) > 0 {
+		zones, err = resolve.Zones(ctx, e.Client)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, context.Canceled
+			}
+			return nil, fmt.Errorf("zones cannot be listed: %s", describe(err))
 		}
-		return nil, fmt.Errorf("zones cannot be listed: %s", describe(err))
 	}
 	for _, t := range res.Targets {
+		if t.Kind != manifest.KindZone {
+			continue
+		}
 		z, err := resolve.FindZone(zones, t.doc.Metadata.Name, t.doc.Metadata.Account)
 		if err != nil {
 			t.Err = err
@@ -188,7 +233,7 @@ func (e *Engine) Plan(ctx context.Context, paths []string) (*PlanResult, error) 
 	// second batch would not run against what it was planned on.
 	byID := map[string][]*Target{}
 	for _, t := range res.Targets {
-		if t.Err == nil {
+		if t.Kind == manifest.KindZone && t.Err == nil {
 			byID[t.zone.ID] = append(byID[t.zone.ID], t)
 		}
 	}
@@ -207,11 +252,17 @@ func (e *Engine) Plan(ctx context.Context, paths []string) (*PlanResult, error) 
 		}
 	}
 
+	if err := e.planAccess(ctx, res); err != nil {
+		return nil, err
+	}
+	linkZones(res)
+	propagate(res)
+
 	tunnels := newTunnelCache(e.Client)
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(fetchConcurrency)
 	for _, t := range res.Targets {
-		if t.Err != nil {
+		if t.Err != nil || t.Kind != manifest.KindZone {
 			report(t)
 			continue
 		}

@@ -36,6 +36,16 @@ type Fake struct {
 	BatchHook func() (status, code int, applyFirst bool)
 	// SettingHook, when set, answers a zone setting PATCH the same way.
 	SettingHook func(id string) (status, code int, applyFirst bool)
+	// AccessHook, when set, answers an Access POST or PUT the same way.
+	AccessHook func(method, path string) (status, code int, applyFirst bool)
+	// TokensStatus, when set, answers the service token list with it.
+	TokensStatus int
+
+	accessByAccount map[string]*Access
+	bodies          []map[string]any
+	clock           int
+	pendingAfter    int
+	pendingCode     int
 
 	server *httptest.Server
 }
@@ -189,7 +199,20 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		f.requests = append(f.requests, r.Method+" "+r.URL.Path)
 	}
+	if f.serveAccess(w, r, parts) {
+		return
+	}
 	switch {
+	case r.Method == http.MethodGet && len(parts) == 1 && parts[0] == "accounts":
+		seen := map[string]bool{}
+		var items []any
+		for _, z := range f.zones {
+			if !seen[z.AccountID] {
+				seen[z.AccountID] = true
+				items = append(items, map[string]any{"id": z.AccountID, "name": z.AccountName})
+			}
+		}
+		page(w, r, items, len(items))
 	case r.Method == http.MethodGet && len(parts) == 1 && parts[0] == "zones":
 		var items []any
 		for _, z := range f.zones {

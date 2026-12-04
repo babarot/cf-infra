@@ -17,6 +17,8 @@ func fetchRow(t *Target, width int) string {
 	case t.Err != nil:
 		first, _, _ := strings.Cut(t.Err.Error(), "\n")
 		return fmt.Sprintf("%s%s %s  %s  %s", ui.IndentRoot, ui.Icon(ui.IconError), ui.Bold.Render(name), ui.Dim.Render(took), ui.Dim.Render(first))
+	case t.HasChanges() && t.Access != nil && t.Access.Create:
+		return fmt.Sprintf("%s%s %s  %s  %s", ui.IndentRoot, ui.Icon(ui.IconAdd), name, ui.Dim.Render(took), "will be created")
 	case t.HasChanges():
 		c, u, d := t.Counts()
 		return fmt.Sprintf("%s%s %s  %s  %s", ui.IndentRoot, ui.Icon(ui.IconChange), name, ui.Dim.Render(took), plural(c+u+d, "change"))
@@ -38,7 +40,11 @@ func (e *Engine) printPlan(res *PlanResult) {
 	}
 	p.Separator()
 	for _, t := range changed {
-		p.Block(zoneBlock(t, p.Width()))
+		if t.Access != nil {
+			p.Block(accessBlock(t))
+		} else {
+			p.Block(zoneBlock(t, p.Width()))
+		}
 	}
 	c, u, d := res.Counts()
 	var b strings.Builder
@@ -165,4 +171,73 @@ func showContent(t, content, tunnel string) string {
 		return `"` + content + `"`
 	}
 	return content
+}
+
+// accessBlock renders a policy's or an application's planned change.
+func accessBlock(t *Target) []string {
+	a := t.Access
+	right := "will be created"
+	icon := ui.IconAdd
+	if !a.Create {
+		icon = ui.IconChange
+		c, u, d := t.Counts()
+		var parts []string
+		if c > 0 {
+			parts = append(parts, fmt.Sprintf("%d to create", c))
+		}
+		if u > 0 {
+			parts = append(parts, fmt.Sprintf("%d to update", u))
+		}
+		if d > 0 {
+			parts = append(parts, fmt.Sprintf("%d to destroy", d))
+		}
+		right = strings.Join(parts, " · ")
+	}
+	lines := []string{ui.Header(icon, t.Kind, t.Name, right)}
+	w := 0
+	for _, l := range a.Lines {
+		if len(l.Children) == 0 {
+			w = max(w, utf8.RuneCountInString(l.Key))
+		}
+	}
+	for _, l := range a.Lines {
+		switch {
+		case len(l.Children) > 0:
+			lines = append(lines, ui.IndentItem+ui.Icon(l.Op)+" "+ui.Bold.Render(l.Key))
+			cw := 0
+			for _, c := range l.Children {
+				cw = max(cw, utf8.RuneCountInString(c.Key))
+			}
+			for _, c := range l.Children {
+				color := ui.Green
+				if c.Op == ui.IconRemove {
+					color = ui.Red
+				}
+				lines = append(lines, fmt.Sprintf("%s%s %-*s  %s", ui.IndentSub, ui.Icon(c.Op), cw, c.Key, color.Render(c.Value)))
+			}
+		case l.Op == ui.IconAdd:
+			lines = append(lines, fmt.Sprintf("%s%s %-*s  %s", ui.IndentItem, ui.Icon(l.Op), w, l.Key, l.Value))
+		default:
+			lines = append(lines, fmt.Sprintf("%s%s %-*s  %s %s %s", ui.IndentItem, ui.Icon(l.Op), w, l.Key,
+				ui.Dim.Render(l.Old), ui.Dim.Render(ui.IconArrow), ui.Bold.Render(l.New)))
+		}
+	}
+	if len(t.Reach) > 0 {
+		var names []string
+		for _, r := range t.Reach {
+			switch {
+			case !r.InManifests:
+				names = append(names, ui.Yellow.Render(r.Name+" (not in manifests)"))
+			case r.Note != "":
+				names = append(names, r.Name+ui.Dim.Render(" ("+r.Note+")"))
+			default:
+				names = append(names, r.Name)
+			}
+		}
+		lines = append(lines, ui.IndentItem+ui.Dim.Render(fmt.Sprintf("used by %s: ", plural(len(t.Reach), "application")))+strings.Join(names, ui.Dim.Render(", ")))
+	}
+	for _, n := range a.Notes {
+		lines = append(lines, ui.IndentItem+ui.Dim.Render(n))
+	}
+	return lines
 }
