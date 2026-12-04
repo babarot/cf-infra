@@ -2,7 +2,9 @@ package manifest
 
 import (
 	"fmt"
+	"maps"
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -57,6 +59,12 @@ func validateZone(z *ZoneDoc) (Errors, []Warning) {
 			if _, err := path.Match(pattern, ""); err != nil {
 				fail(z.Source, "ignore name %q is not a valid pattern: %v", rule.Name, err)
 			}
+		}
+	}
+
+	for _, id := range slices.Sorted(maps.Keys(z.Spec.Settings)) {
+		if msg := CheckSetting(id, z.Spec.Settings[id]); msg != "" {
+			fail(z.Source, "%s", msg)
 		}
 	}
 

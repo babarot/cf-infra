@@ -18,7 +18,7 @@ func fetchRow(t *Target, width int) string {
 		first, _, _ := strings.Cut(t.Err.Error(), "\n")
 		return fmt.Sprintf("%s%s %s  %s  %s", ui.IndentRoot, ui.Icon(ui.IconError), ui.Bold.Render(name), ui.Dim.Render(took), ui.Dim.Render(first))
 	case t.HasChanges():
-		c, u, d := t.DNS.Counts()
+		c, u, d := t.Counts()
 		return fmt.Sprintf("%s%s %s  %s  %s", ui.IndentRoot, ui.Icon(ui.IconChange), name, ui.Dim.Render(took), plural(c+u+d, "change"))
 	}
 	return fmt.Sprintf("%s%s %s  %s  %s", ui.IndentRoot, ui.Icon(ui.IconSuccess), ui.Dim.Render(name), ui.Dim.Render(took), ui.Dim.Render("up to date"))
@@ -59,7 +59,7 @@ func (e *Engine) printPlan(res *PlanResult) {
 
 // zoneBlock renders a zone's planned changes.
 func zoneBlock(t *Target, width int) []string {
-	c, u, d := t.DNS.Counts()
+	c, u, d := t.Counts()
 	var right []string
 	if c > 0 {
 		right = append(right, fmt.Sprintf("%d to create", c))
@@ -71,7 +71,20 @@ func zoneBlock(t *Target, width int) []string {
 		right = append(right, fmt.Sprintf("%d to destroy", d))
 	}
 	lines := []string{ui.Header(ui.IconChange, t.Kind, t.Name, strings.Join(right, " · "))}
-	lines = append(lines, ui.IndentItem+ui.Icon(ui.IconChange)+" "+ui.Bold.Render("records"))
+	if t.Settings.HasChanges() {
+		lines = append(lines, ui.IndentItem+ui.Icon(ui.IconChange)+" "+ui.Bold.Render("settings"))
+		w := 0
+		for _, ch := range t.Settings.Changes {
+			w = max(w, len(ch.ID))
+		}
+		for _, ch := range t.Settings.Changes {
+			lines = append(lines, fmt.Sprintf("%s%s %-*s  %s %s %s", ui.IndentSub, ui.Icon(ui.IconChange), w, ch.ID,
+				ui.Dim.Render(ch.Old), ui.Dim.Render(ui.IconArrow), ui.Bold.Render(ch.New)))
+		}
+	}
+	if t.DNS.HasChanges() {
+		lines = append(lines, ui.IndentItem+ui.Icon(ui.IconChange)+" "+ui.Bold.Render("records"))
+	}
 	for _, s := range t.DNS.RRsets {
 		head := ui.IndentSub + ui.Icon(string(s.Op)) + " " + ui.Bold.Render(s.Type+" "+s.Name)
 		if s.Whole {

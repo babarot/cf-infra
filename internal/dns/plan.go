@@ -49,7 +49,7 @@ type Plan struct {
 }
 
 // HasChanges reports whether the plan sends anything.
-func (p *Plan) HasChanges() bool { return p.Batch.Len() > 0 }
+func (p *Plan) HasChanges() bool { return p != nil && p.Batch.Len() > 0 }
 
 // Counts returns how many records the plan creates, updates and deletes.
 func (p *Plan) Counts() (create, update, del int) {

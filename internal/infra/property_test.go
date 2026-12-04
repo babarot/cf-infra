@@ -299,8 +299,8 @@ spec:
 				t.Fatalf("apply: %v\n%s", err, w.out.String())
 			}
 			for _, r := range results {
-				if r.Outcome.Result != write.Succeeded {
-					t.Fatalf("%s: %s %v %v", r.Target.Label(), r.Outcome.Result, r.Outcome.Err, r.Outcome.Mismatches)
+				if op, stopped := r.Stopped(); stopped {
+					t.Fatalf("%s: %s %s %v %v", r.Target.Label(), op.Name, op.Outcome.Result, op.Outcome.Err, op.Outcome.Mismatches)
 				}
 			}
 			// Property 2: the fake's state is what the plan predicted.
@@ -407,7 +407,7 @@ func TestApplyUnknownOutcome(t *testing.T) {
 	res := w.plan()
 	fake.BatchHook = func() (int, int, bool) { return 502, 0, true }
 	results, err := w.engine().Apply(context.Background(), res)
-	if err == nil || len(results) != 1 || results[0].Outcome.Result != write.Unknown {
+	if err == nil || len(results) != 1 || stoppedWith(results[0]) != write.Unknown {
 		t.Fatalf("want an unknown outcome, got %v %+v", err, results)
 	}
 	fake.BatchHook = nil
@@ -429,7 +429,7 @@ func TestApplyRejectedBatch(t *testing.T) {
 	res := w.plan()
 	fake.BatchHook = func() (int, int, bool) { return 400, 81058, false }
 	results, err := w.engine().Apply(context.Background(), res)
-	if err == nil || results[0].Outcome.Result != write.Failed {
+	if err == nil || stoppedWith(results[0]) != write.Failed {
 		t.Fatalf("want a failed outcome, got %v %+v", err, results)
 	}
 	if len(w.state()) != 0 {
@@ -476,4 +476,12 @@ func TestMXWithOneHostIsUpToDate(t *testing.T) {
 	if res := w.plan(); len(res.Changed()) != 0 || len(res.Failed()) != 0 {
 		t.Fatalf("want no changes\n%s", w.out.String())
 	}
+}
+
+// stoppedWith returns the result of the write that stopped r, or Succeeded.
+func stoppedWith(r ApplyResult) write.Result {
+	if op, ok := r.Stopped(); ok {
+		return op.Outcome.Result
+	}
+	return write.Succeeded
 }

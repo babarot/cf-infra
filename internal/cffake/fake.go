@@ -34,6 +34,8 @@ type Fake struct {
 	// applied. applyFirst runs the batch first and then fails, as a server
 	// that applied the batch and lost the response would.
 	BatchHook func() (status, code int, applyFirst bool)
+	// SettingHook, when set, answers a zone setting PATCH the same way.
+	SettingHook func(id string) (status, code int, applyFirst bool)
 
 	server *httptest.Server
 }
@@ -46,6 +48,9 @@ type Zone struct {
 	AccountName string
 	Plan        string
 	Records     []Record
+	// Settings are the zone's settings by ID, set to what a new Free zone
+	// reads by AddZone.
+	Settings map[string]Setting
 
 	// staleTotal is the total_count the records list reports after a
 	// write: the count before it. The real API reports a count that lags
@@ -65,6 +70,13 @@ type Record struct {
 	Comment  *string `json:"comment"`
 	Priority *int    `json:"priority,omitempty"`
 	Meta     Meta    `json:"meta"`
+}
+
+// Setting is a zone setting. Values are strings: every setting cf-infra
+// manages has a string value.
+type Setting struct {
+	Value    string
+	Editable bool
 }
 
 // Meta is a record's meta.
@@ -100,7 +112,10 @@ func (f *Fake) URL() string { return f.server.URL + "/" }
 func (f *Fake) AddZone(name, accountName string) *Zone {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	z := &Zone{ID: f.id("zone"), Name: name, AccountID: "acc-" + accountName, AccountName: accountName, Plan: "free"}
+	z := &Zone{ID: f.id("zone"), Name: name, AccountID: "acc-" + accountName, AccountName: accountName, Plan: "free", Settings: map[string]Setting{}}
+	for id, v := range newZoneSettings {
+		z.Settings[id] = Setting{Value: v, Editable: true}
+	}
 	f.zones = append(f.zones, z)
 	return z
 }
@@ -207,6 +222,25 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.batch(w, r, z)
+	case len(parts) == 3 && parts[0] == "zones" && parts[2] == "settings" && r.Method == http.MethodGet:
+		z := f.zone(parts[1])
+		if z == nil {
+			fail(w, http.StatusNotFound, 7003, "Could not route to /zones/"+parts[1])
+			return
+		}
+		// One response without result_info, as the API answers.
+		var items []any
+		for _, id := range sortedSettingIDs(z) {
+			items = append(items, settingJSON(id, z.Settings[id]))
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"success": true, "errors": []any{}, "messages": []any{}, "result": items})
+	case len(parts) == 4 && parts[0] == "zones" && parts[2] == "settings" && r.Method == http.MethodPatch:
+		z := f.zone(parts[1])
+		if z == nil {
+			fail(w, http.StatusNotFound, 7003, "Could not route to /zones/"+parts[1])
+			return
+		}
+		f.patchSetting(w, r, z, parts[3])
 	case len(parts) == 3 && parts[0] == "accounts" && parts[2] == "cfd_tunnel" && r.Method == http.MethodGet:
 		var items []any
 		for _, t := range f.tunnels[parts[1]] {
@@ -500,4 +534,109 @@ func checkState(state []Record) *apiErr {
 		}
 	}
 	return nil
+}
+
+// ---- zone settings ----
+
+// newZoneSettings are the values a new Free zone read for the settings the
+// fake models. A zone has more settings; the fake keeps those
+// cf-infra manages and two it does not, to check they are left alone.
+var newZoneSettings = map[string]string{
+	"always_online": "off", "always_use_https": "off", "automatic_https_rewrites": "on",
+	"browser_check": "on", "email_obfuscation": "on", "http3": "on", "ipv6": "on",
+	"min_tls_version": "1.0", "opportunistic_encryption": "on", "security_level": "medium",
+	"ssl": "full", "tls_1_3": "on",
+	"rocket_loader": "off", "brotli": "on",
+}
+
+// freeValues are the values a Free zone accepted for each setting.
+// The fake keeps its own copy rather than cf-infra's list (ADR-005).
+var freeValues = map[string][]string{
+	"min_tls_version": {"1.0", "1.1", "1.2", "1.3"},
+	"security_level":  {"essentially_off", "low", "medium", "high", "under_attack"},
+	"ssl":             {"off", "flexible", "full", "strict"},
+	"tls_1_3":         {"on", "off", "zrt"},
+}
+
+// enterpriseOnly are values a Free zone refused, with the code and message
+// the API answered.
+var enterpriseOnly = map[string]map[string]apiErr{
+	"security_level": {"off": {400, 1017, "Security level of off is only available to Enterprise customers"}},
+	"ssl":            {"origin_pull": {400, 1053, "Sorry, this SSL option is only for Enterprise customers"}},
+}
+
+func sortedSettingIDs(z *Zone) []string {
+	ids := make([]string, 0, len(z.Settings))
+	for id := range z.Settings {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+func settingJSON(id string, s Setting) map[string]any {
+	return map[string]any{"id": id, "value": s.Value, "editable": s.Editable, "modified_on": nil}
+}
+
+func (f *Fake) patchSetting(w http.ResponseWriter, r *http.Request, z *Zone, id string) {
+	s, ok := z.Settings[id]
+	if !ok {
+		fail(w, http.StatusNotFound, 1006, "Unrecognized zone setting name")
+		return
+	}
+	var body struct {
+		Value *string `json:"value"`
+	}
+	raw, _ := io.ReadAll(r.Body)
+	if err := json.Unmarshal(raw, &body); err != nil || body.Value == nil {
+		fail(w, http.StatusBadRequest, 1007, "Invalid value for zone setting "+id)
+		return
+	}
+	v := *body.Value
+	if e, ok := enterpriseOnly[id][v]; ok {
+		fail(w, e.status, e.code, e.msg)
+		return
+	}
+	allowed := freeValues[id]
+	if allowed == nil {
+		allowed = []string{"on", "off"}
+	}
+	valid := false
+	for _, a := range allowed {
+		valid = valid || a == v
+	}
+	if !valid || !s.Editable {
+		fail(w, http.StatusBadRequest, 1007, "Invalid value for zone setting "+id)
+		return
+	}
+	var applyFirst bool
+	status, code := 0, 0
+	if f.SettingHook != nil {
+		status, code, applyFirst = f.SettingHook(id)
+	}
+	if status != 0 && !applyFirst {
+		fail(w, status, code, "injected failure")
+		return
+	}
+	s.Value = v
+	z.Settings[id] = s
+	if status != 0 {
+		fail(w, status, code, "injected failure after the change")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "errors": []any{}, "messages": []any{}, "result": settingJSON(id, s)})
+}
+
+// Setting returns a zone setting's value.
+func (f *Fake) Setting(z *Zone, id string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return z.Settings[id].Value
+}
+
+// SetSetting sets a zone setting as given, without checks.
+func (f *Fake) SetSetting(z *Zone, id, value string, editable bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	z.Settings[id] = Setting{Value: value, Editable: editable}
 }

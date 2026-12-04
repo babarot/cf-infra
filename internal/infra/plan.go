@@ -19,6 +19,7 @@ import (
 	"github.com/babarot/cf-infra/internal/manifest"
 	"github.com/babarot/cf-infra/internal/resolve"
 	"github.com/babarot/cf-infra/internal/ui"
+	"github.com/babarot/cf-infra/internal/zonesetting"
 )
 
 // ErrAlreadyReported is returned when the error has been printed already;
@@ -53,6 +54,8 @@ type Target struct {
 	zone resolve.Zone
 
 	DNS *dns.Plan
+	// Settings is never nil once the target is planned.
+	Settings *zonesetting.Plan
 	// Err leaves the target out of the plan.
 	Err     error
 	elapsed time.Duration
@@ -62,7 +65,21 @@ type Target struct {
 func (t *Target) Label() string { return t.Kind + " " + t.Name }
 
 // HasChanges reports whether the target is planned and changes something.
-func (t *Target) HasChanges() bool { return t.Err == nil && t.DNS != nil && t.DNS.HasChanges() }
+func (t *Target) HasChanges() bool {
+	return t.Err == nil && (t.DNS.HasChanges() || t.Settings.HasChanges())
+}
+
+// Counts returns how many things the target creates, updates and deletes.
+// A setting that changes is an update.
+func (t *Target) Counts() (create, update, del int) {
+	if t.DNS != nil {
+		create, update, del = t.DNS.Counts()
+	}
+	if t.Settings != nil {
+		update += len(t.Settings.Changes)
+	}
+	return
+}
 
 // PlanResult is the outcome of planning.
 type PlanResult struct {
@@ -94,7 +111,7 @@ func (r *PlanResult) Failed() []*Target {
 // Counts sums the changes of every planned target.
 func (r *PlanResult) Counts() (create, update, del int) {
 	for _, t := range r.Changed() {
-		c, u, d := t.DNS.Counts()
+		c, u, d := t.Counts()
 		create, update, del = create+c, update+u, del+d
 	}
 	return
@@ -229,6 +246,19 @@ func (e *Engine) Plan(ctx context.Context, paths []string) (*PlanResult, error) 
 }
 
 func (e *Engine) planZone(ctx context.Context, t *Target, tunnels *tunnelCache) {
+	t.Settings = &zonesetting.Plan{}
+	if len(t.doc.Spec.Settings) > 0 {
+		remote, err := zonesetting.Fetch(ctx, e.Client, t.zone.ID)
+		if err != nil {
+			t.Err = fmt.Errorf("zone settings cannot be read: %s", describe(err))
+			return
+		}
+		t.Settings = zonesetting.Build(t.zone.Plan, t.doc.Spec.Settings, remote)
+		if len(t.Settings.Errors) > 0 {
+			t.Err = errors.New(strings.Join(t.Settings.Errors, "\n"))
+			return
+		}
+	}
 	if !t.doc.HasRecords {
 		// spec.records is not written: the zone's records are not managed.
 		t.DNS = &dns.Plan{Zone: t.zone.Name}

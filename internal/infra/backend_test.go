@@ -15,6 +15,8 @@ type backend interface {
 	zoneName() string
 	addRecord(t *testing.T, r cffake.Record)
 	records(t *testing.T) []cffake.Record
+	setting(t *testing.T, id string) string
+	setSetting(t *testing.T, id, value string)
 }
 
 // newBackend makes the backend of a test. live_test.go replaces it.
@@ -37,3 +39,9 @@ func (b *fakeBackend) zoneName() string { return b.zone.Name }
 func (b *fakeBackend) addRecord(_ *testing.T, r cffake.Record) { b.fake.AddRecord(b.zone, r) }
 
 func (b *fakeBackend) records(*testing.T) []cffake.Record { return b.fake.Records(b.zone) }
+
+func (b *fakeBackend) setting(_ *testing.T, id string) string { return b.fake.Setting(b.zone, id) }
+
+func (b *fakeBackend) setSetting(_ *testing.T, id, value string) {
+	b.fake.SetSetting(b.zone, id, value, true)
+}

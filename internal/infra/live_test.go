@@ -7,8 +7,10 @@ package infra
 //	CFINFRA_LIVE_ZONE=cf-infra-test.example CFINFRA_LIVE_TOKEN_FILE=/path/to/token \
 //	  go test -tags live ./internal/infra
 //
-// The token needs DNS write on that zone only. Every record of the zone is
-// deleted before each test, so the zone's name must start with "cf-infra-".
+// The token needs DNS write and Zone Settings write on that zone only.
+// Every record of the zone is deleted before each test, and the settings
+// cf-infra manages are put back after it, so the zone's name must start
+// with "cf-infra-".
 // Tests that need what the API cannot make (read-only records, Tunnels,
 // injected failures) are skipped.
 
@@ -23,6 +25,7 @@ import (
 
 	"github.com/babarot/cf-infra/internal/cf"
 	"github.com/babarot/cf-infra/internal/cffake"
+	"github.com/babarot/cf-infra/internal/manifest"
 	"github.com/babarot/cf-infra/internal/resolve"
 )
 
@@ -61,7 +64,18 @@ func newLiveBackend(t *testing.T) backend {
 	}
 	b := &liveBackend{c: c, token: strings.TrimSpace(string(token)), name: z.Name, id: z.ID}
 	b.reset(t)
-	t.Cleanup(func() { b.reset(t) })
+	saved := map[string]string{}
+	for _, id := range manifest.SettingIDs() {
+		saved[id] = b.setting(t, id)
+	}
+	t.Cleanup(func() {
+		b.reset(t)
+		for id, v := range saved {
+			if b.setting(t, id) != v {
+				b.setSetting(t, id, v)
+			}
+		}
+	})
 	return b
 }
 
@@ -116,4 +130,26 @@ func (b *liveBackend) records(t *testing.T) []cffake.Record {
 		out = append(out, r)
 	}
 	return out
+}
+
+func (b *liveBackend) setting(t *testing.T, id string) string {
+	t.Helper()
+	raw, err := b.c.Get(context.Background(), "zones/"+b.id+"/settings/"+id)
+	if err != nil {
+		t.Fatalf("read setting %s: %v", id, err)
+	}
+	var s struct {
+		Value string `json:"value"`
+	}
+	if err := json.Unmarshal(raw, &s); err != nil {
+		t.Fatal(err)
+	}
+	return s.Value
+}
+
+func (b *liveBackend) setSetting(t *testing.T, id, value string) {
+	t.Helper()
+	if _, err := b.c.Write(context.Background(), http.MethodPatch, "zones/"+b.id+"/settings/"+id, map[string]string{"value": value}, cf.Idempotent); err != nil {
+		t.Fatalf("set setting %s: %v", id, err)
+	}
 }

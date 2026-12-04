@@ -58,6 +58,9 @@ type ZoneSpec struct {
 	// a list, perhaps empty, when it is written. Presence is read from the
 	// decoded value, so that merge keys and aliases count as written.
 	Records *[]Record `yaml:"records"`
+	// Settings are zone settings by their API ID, with the value as the API
+	// writes it ("on", "1.2"). Settings not written are left alone.
+	Settings map[string]string `yaml:"settings"`
 }
 
 // RecordList returns the written records, or none.
