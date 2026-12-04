@@ -10,7 +10,7 @@ import (
 	"github.com/babarot/cf-infra/internal/cf"
 )
 
-// Result is the outcome of one write (ADR-006).
+// Result is the outcome of one write (ADR-005).
 type Result int
 
 const (

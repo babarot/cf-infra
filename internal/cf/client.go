@@ -143,6 +143,9 @@ func (c *Client) List(ctx context.Context, path string, query url.Values) ([]jso
 		if info == nil {
 			return nil, &IncompleteError{Path: path, Reason: "the response has no result_info"}
 		}
+		if info.PerPage != 0 && info.PerPage != perPage {
+			return nil, &IncompleteError{Path: path, Reason: fmt.Sprintf("pages hold %d items, not the %d asked for", info.PerPage, perPage)}
+		}
 		if info.Count != len(items) {
 			return nil, &IncompleteError{Path: path, Reason: fmt.Sprintf("page %d holds %d items, its result_info says %d", page, len(items), info.Count)}
 		}

@@ -231,6 +231,20 @@ spec:
 			want: []string{`comment "old" → "new"`, "~ 192.0.2.2 → 192.0.2.3"},
 		},
 		{
+			name: "two MX records with one host are not swapped",
+			remote: []rec{
+				{Type: "MX", Name: zoneName, Content: "mx.example.net", Priority: new(20)},
+				{Type: "MX", Name: zoneName, Content: "mx.example.net", Priority: new(10)},
+				{Type: "MX", Name: zoneName, Content: "old.example.net", Priority: new(30)},
+			},
+			manifest: header(`spec:
+  records:
+    - { name: "@", type: MX, content: mx.example.net, priority: 10 }
+    - { name: "@", type: MX, content: mx.example.net, priority: 20 }
+`),
+			want: []string{"- old.example.net"},
+		},
+		{
 			name:   "an MX priority changes",
 			remote: []rec{{Type: "MX", Name: zoneName, Content: "mx.example.net", Priority: new(10)}},
 			manifest: header(`spec:
@@ -418,5 +432,46 @@ func TestApplyRejectedBatch(t *testing.T) {
 	}
 	if len(w.state()) != 0 {
 		t.Errorf("a rejected batch changed the zone")
+	}
+}
+
+// TestOneZoneInTwoDocuments checks that a zone written by two documents,
+// one naming the account and one not, is left out of the plan.
+func TestOneZoneInTwoDocuments(t *testing.T) {
+	w := newWorld(t)
+	w.fake()
+	w.manifest(header("spec:\n  records:\n    - { name: a, type: A, content: 192.0.2.1 }\n---\n" +
+		strings.Replace(header("spec:\n  records:\n    - { name: b, type: A, content: 192.0.2.2 }\n"), "metadata:\n", "metadata:\n  account: acme\n", 1)))
+	res := w.plan()
+	if len(res.Failed()) != 2 || len(res.Changed()) != 0 || !strings.Contains(res.Failed()[0].Err.Error(), "also written at") {
+		t.Fatalf("want both documents left out\n%s", w.out.String())
+	}
+}
+
+// TestZoneWithoutRecords checks that a zone that does not write
+// spec.records leaves its records alone and does not read them.
+func TestZoneWithoutRecords(t *testing.T) {
+	w := newWorld(t)
+	w.addRecord(cffake.Record{Type: "A", Name: zoneName, Content: "192.0.2.1"})
+	w.manifest(header(""))
+	res := w.plan()
+	if len(res.Changed()) != 0 || len(res.Failed()) != 0 {
+		t.Fatalf("want no changes\n%s", w.out.String())
+	}
+}
+
+// TestMXWithOneHostIsUpToDate checks that two MX records with one host
+// and different priorities, listed in the other order, need no change.
+func TestMXWithOneHostIsUpToDate(t *testing.T) {
+	w := newWorld(t)
+	w.addRecord(cffake.Record{Type: "MX", Name: zoneName, Content: "mx.example.net", Priority: new(20)})
+	w.addRecord(cffake.Record{Type: "MX", Name: zoneName, Content: "mx.example.net", Priority: new(10)})
+	w.manifest(header(`spec:
+  records:
+    - { name: "@", type: MX, content: mx.example.net, priority: 10 }
+    - { name: "@", type: MX, content: mx.example.net, priority: 20 }
+`))
+	if res := w.plan(); len(res.Changed()) != 0 || len(res.Failed()) != 0 {
+		t.Fatalf("want no changes\n%s", w.out.String())
 	}
 }

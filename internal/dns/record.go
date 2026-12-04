@@ -63,12 +63,21 @@ func Fetch(ctx context.Context, c *cf.Client, zoneID string) ([]Record, error) {
 		return nil, err
 	}
 	out := make([]Record, 0, len(items))
+	seen := map[string]bool{}
 	for _, raw := range items {
 		var j recordJSON
 		if err := json.Unmarshal(raw, &j); err != nil {
 			return nil, fmt.Errorf("a DNS record cannot be read: %w", err)
 		}
-		out = append(out, j.record())
+		r := j.record()
+		// Pages are read by offset; a record made or deleted between two
+		// page reads shifts the rest, and one record can show up twice.
+		// Planned on, the second copy would be deleted as a leftover.
+		if seen[r.ID] {
+			return nil, &cf.IncompleteError{Path: "dns_records", Reason: "a record is listed twice; the zone changed while it was read"}
+		}
+		seen[r.ID] = true
+		out = append(out, r)
 	}
 	return out, nil
 }

@@ -20,6 +20,10 @@ type ZoneDoc struct {
 	Source Source
 	// RecordSources holds where each of Spec.Records was written.
 	RecordSources []Source
+	// HasRecords says spec.records is written, as a list. A missing or
+	// null spec.records leaves the zone's DNS records unmanaged; only a
+	// written list, even an empty one, lets authoritative delete (ADR-001).
+	HasRecords bool
 }
 
 // Source is a place in a manifest file.
@@ -155,6 +159,9 @@ func loadFile(set *Set, file string) Errors {
 				continue
 			}
 			doc.RecordSources = recordSources(file, root, len(doc.Spec.Records))
+			if r := mapValue(mapValue(root, "spec"), "records"); r != nil && r.Kind == yaml.SequenceNode {
+				doc.HasRecords = true
+			}
 			set.Zones = append(set.Zones, doc)
 		case "":
 			errs = append(errs, &Error{Source: src, Message: "kind is missing"})

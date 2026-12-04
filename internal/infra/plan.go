@@ -166,6 +166,29 @@ func (e *Engine) Plan(ctx context.Context, paths []string) (*PlanResult, error) 
 		}
 		t.zone = z
 	}
+	// Two documents can name one zone (one with metadata.account, one
+	// without). Each would be planned against the same snapshot and the
+	// second batch would not run against what it was planned on.
+	byID := map[string][]*Target{}
+	for _, t := range res.Targets {
+		if t.Err == nil {
+			byID[t.zone.ID] = append(byID[t.zone.ID], t)
+		}
+	}
+	for _, ts := range byID {
+		if len(ts) < 2 {
+			continue
+		}
+		for _, t := range ts {
+			var others []string
+			for _, o := range ts {
+				if o != t {
+					others = append(others, o.doc.Source.String())
+				}
+			}
+			t.Err = fmt.Errorf("this zone is also written at %s; a zone is written by one Zone", strings.Join(others, ", "))
+		}
+	}
 
 	tunnels := newTunnelCache(e.Client)
 	g, gctx := errgroup.WithContext(ctx)
@@ -206,6 +229,11 @@ func (e *Engine) Plan(ctx context.Context, paths []string) (*PlanResult, error) 
 }
 
 func (e *Engine) planZone(ctx context.Context, t *Target, tunnels *tunnelCache) {
+	if !t.doc.HasRecords {
+		// spec.records is not written: the zone's records are not managed.
+		t.DNS = &dns.Plan{Zone: t.zone.Name}
+		return
+	}
 	desired, err := desiredRecords(ctx, t, tunnels)
 	if err != nil {
 		t.Err = err

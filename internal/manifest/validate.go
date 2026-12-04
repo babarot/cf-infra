@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"fmt"
+	"path"
 	"strings"
 )
 
@@ -44,9 +45,18 @@ func validateZone(z *ZoneDoc) (Errors, []Warning) {
 	if m := z.RecordsMode(); m != Additive && m != Authoritative {
 		fail(z.Source, "reconcile.records is %q, want %s or %s", m, Additive, Authoritative)
 	}
+	if z.RecordsMode() == Authoritative && !z.HasRecords {
+		fail(z.Source, "reconcile.records is authoritative but spec.records is not written; write records: [] to delete every record of the zone")
+	}
 	for _, rule := range z.Ignore {
 		if rule.Name == "" {
 			fail(z.Source, "an ignore rule has no name")
+			continue
+		}
+		if pattern, err := FQDN(zone, rule.Name); err == nil {
+			if _, err := path.Match(pattern, ""); err != nil {
+				fail(z.Source, "ignore name %q is not a valid pattern: %v", rule.Name, err)
+			}
 		}
 	}
 
@@ -57,6 +67,11 @@ func validateZone(z *ZoneDoc) (Errors, []Warning) {
 		key, ok := validateRecord(zone, r, func(format string, args ...any) { fail(src, format, args...) })
 		if !ok {
 			continue
+		}
+		for _, rule := range z.Ignore {
+			if rule.Matches(zone, key.Type, key.Name) {
+				fail(src, "%s %s is written, and the ignore rule {name: %s, type: %s} leaves it alone; a record cannot be both", key.Type, r.Name, rule.Name, rule.Type)
+			}
 		}
 		keys = append(keys, key)
 		if _, ok := srcOf[key.Name]; !ok {

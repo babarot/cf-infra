@@ -142,3 +142,29 @@ func TestIgnoreRuleMatches(t *testing.T) {
 		t.Errorf("ignore rule")
 	}
 }
+
+func TestValidateReviewCases(t *testing.T) {
+	cases := map[string]string{
+		"reconcile:\n  records: authoritative\n":                                                                                    "spec.records is not written",
+		"reconcile:\n  records: authoritative\nspec:\n  records:\n":                                                                 "spec.records is not written",
+		"ignore:\n  - { name: \"[abc\" }\nspec:\n  records: []\n":                                                                   "not a valid pattern",
+		"ignore:\n  - { name: \"_acme*\", type: TXT }\nspec:\n  records:\n    - { name: _acme-challenge, type: TXT, content: x }\n": "a record cannot be both",
+	}
+	for body, want := range cases {
+		set, err := Load([]string{write(t, head+body)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		errs, _ := Validate(set)
+		if len(errs) == 0 || !strings.Contains(errs.Error(), want) {
+			t.Errorf("%swant %q, got %v", body, want, errs)
+		}
+	}
+	set, err := Load([]string{write(t, head+"reconcile:\n  records: authoritative\nspec:\n  records: []\n")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if errs, _ := Validate(set); len(errs) > 0 || !set.Zones[0].HasRecords {
+		t.Errorf("records: [] is written: %v", errs)
+	}
+}

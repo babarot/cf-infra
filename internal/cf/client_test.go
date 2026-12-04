@@ -46,6 +46,7 @@ func TestListFailsWhenAPageDisagreesWithItself(t *testing.T) {
 	for name, info := range map[string]any{
 		"no result_info":   nil,
 		"count is not len": map[string]any{"page": 1, "count": 2},
+		"smaller pages":    map[string]any{"page": 1, "count": 1, "per_page": 20},
 	} {
 		c := serve(t, func(w http.ResponseWriter, r *http.Request) {
 			body := map[string]any{"success": true, "result": []int{1}}

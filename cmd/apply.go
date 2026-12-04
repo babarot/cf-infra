@@ -58,11 +58,15 @@ func newApplyCmd(env Env) *cobra.Command {
 				}
 				if !ok {
 					p.Message("Apply canceled.")
+					if len(res.Failed()) > 0 {
+						return &ExitError{Code: 1}
+					}
 					return nil
 				}
 			}
 			_, err = eng.Apply(ctx, res)
-			if interrupted(ctx, err) {
+			// A signal after the last write has nothing left to stop.
+			if err != nil && interrupted(ctx, err) {
 				return interruptedExit(ctx, p)
 			}
 			return err

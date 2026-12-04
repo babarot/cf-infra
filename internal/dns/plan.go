@@ -195,21 +195,33 @@ func planSet(zone string, k rrKey, desired []Desired, remote []Record, b *Batch)
 
 	// 1. Records with equal content are paired; their other fields are
 	//    patched.
+	//    Records whose priority matches too are paired first, so that two
+	//    MX records with one host and different priorities are not swapped.
 	used := make([]bool, len(remote))
-	var unmatched []Desired
-	for _, d := range desired {
-		idx := -1
-		for i, r := range remote {
-			if !used[i] && r.Content == d.Content {
-				idx = i
-				break
+	pair := make([]int, len(desired))
+	for j := range pair {
+		pair[j] = -1
+	}
+	for _, exact := range []bool{true, false} {
+		for j, d := range desired {
+			if pair[j] >= 0 || (exact && d.Priority == nil) {
+				continue
+			}
+			for i, r := range remote {
+				if !used[i] && r.Content == d.Content && (!exact || r.Priority == *d.Priority) {
+					pair[j], used[i] = i, true
+					break
+				}
 			}
 		}
+	}
+	var unmatched []Desired
+	for j, d := range desired {
+		idx := pair[j]
 		if idx < 0 {
 			unmatched = append(unmatched, d)
 			continue
 		}
-		used[idx] = true
 		r := remote[idx]
 		f, fields, implied, err := diffFields(r, d)
 		if err != "" {
