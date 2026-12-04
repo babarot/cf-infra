@@ -104,6 +104,13 @@ func NewStd() *Printer {
 // as given.
 func New(out, err io.Writer) *Printer { return &Printer{out: out, err: err} }
 
+// Out is where the printer writes its standard output, for a document
+// printed instead of the text.
+func (p *Printer) Out() io.Writer { return p.out }
+
+// Err is where the printer writes progress, messages and errors.
+func (p *Printer) Err() io.Writer { return p.err }
+
 // Width is the terminal's width, or 0 when there is no terminal.
 func (p *Printer) Width() int { return p.width }
 

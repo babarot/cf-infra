@@ -3,6 +3,7 @@ package cmd
 
 import (
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/spf13/cobra"
@@ -54,6 +55,12 @@ func (env Env) engine() (*infra.Engine, error) {
 		c = cf.New(cf.Options{Token: token, MaxRetries: -1})
 	}
 	return &infra.Engine{Client: c, Printer: env.Printer}, nil
+}
+
+// quiet keeps an engine's text off standard output, which then holds the
+// document only; progress and errors still go to standard error.
+func quiet(eng *infra.Engine) {
+	eng.Printer = ui.New(io.Discard, eng.Printer.Err())
 }
 
 func pathsOrDefault(args []string) []string {

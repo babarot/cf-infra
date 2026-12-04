@@ -3,6 +3,8 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,6 +29,8 @@ type run struct {
 	dir     string
 	out     bytes.Buffer
 	answers []bool
+	// stderr, when set, takes standard error apart from out.
+	stderr *bytes.Buffer
 }
 
 func setup(t *testing.T) *run {
@@ -43,8 +47,13 @@ func setup(t *testing.T) *run {
 // exec runs cf-infra with args and returns its exit code.
 func (r *run) exec(args ...string) int {
 	r.out.Reset()
+	var errw io.Writer = &r.out
+	if r.stderr != nil {
+		r.stderr.Reset()
+		errw = r.stderr
+	}
 	env := Env{
-		Printer: ui.New(&r.out, &r.out),
+		Printer: ui.New(&r.out, errw),
 		Getenv:  func(string) string { return "" },
 		Client:  cf.New(cf.Options{Token: "t", BaseURL: r.fake.URL(), MaxRetries: 0}),
 		Confirm: func(string) (bool, error) {
@@ -113,5 +122,67 @@ func TestMissingToken(t *testing.T) {
 	root.SetArgs([]string{"plan", t.TempDir()})
 	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), TokenEnv) {
 		t.Fatalf("want an error naming %s, got %v", TokenEnv, err)
+	}
+}
+
+// TestOutputFormats checks that json and markdown put only the document on
+// standard output.
+func TestOutputFormats(t *testing.T) {
+	r := setup(t)
+	r.stderr = &bytes.Buffer{}
+	if code := r.exec("plan", "-o", "json"); code != 0 {
+		t.Fatalf("plan -o json exits 0, got %d\n%s%s", code, r.out.String(), r.stderr.String())
+	}
+	var doc struct {
+		FormatVersion int    `json:"format_version"`
+		Command       string `json:"command"`
+		Summary       struct{ Create int }
+		Changes       []struct {
+			Target, Resource, Action, Name, Field, Status string
+			Details                                       []struct {
+				Field, Action string
+				After         any
+			}
+		}
+	}
+	if err := json.Unmarshal(r.out.Bytes(), &doc); err != nil {
+		t.Fatalf("standard output is not JSON: %v\n%s", err, r.out.String())
+	}
+	if doc.FormatVersion != 1 || doc.Command != "plan" || doc.Summary.Create != 1 || len(doc.Changes) != 1 {
+		t.Fatalf("document: %+v", doc)
+	}
+	c := doc.Changes[0]
+	if c.Target != "Zone example.com" || c.Resource != "dns_records" || c.Action != "create" || c.Name != "www" || c.Field != "A" ||
+		len(c.Details) != 1 || c.Details[0].After != "192.0.2.1" {
+		t.Errorf("change: %+v", c)
+	}
+
+	if code := r.exec("plan", "-o", "markdown"); code != 0 || !strings.HasPrefix(r.out.String(), "### Plan: 1 to create, 0 to update, 0 to destroy") ||
+		!strings.Contains(r.out.String(), "| + | dns_records | <code>www</code> | <code>A.record</code> |  | <code>192.0.2.1</code> |") {
+		t.Errorf("plan -o markdown, exit %d:\n%s", code, r.out.String())
+	}
+	if code := r.exec("plan", "-o", "yaml"); code != 1 {
+		t.Errorf("an unknown format exits 1, got %d", code)
+	}
+	if code := r.exec("apply", "-o", "json"); code != 1 || len(r.fake.Writes()) != 0 {
+		t.Errorf("apply -o json without --auto-approve exits 1 and writes nothing, got %d", code)
+	}
+
+	if code := r.exec("apply", "-o", "json", "--auto-approve"); code != 0 {
+		t.Fatalf("apply -o json exits 0, got %d\n%s%s", code, r.out.String(), r.stderr.String())
+	}
+	var applied struct {
+		Command string
+		Summary struct{ Applied *int }
+		Changes []struct{ Status string }
+	}
+	if err := json.Unmarshal(r.out.Bytes(), &applied); err != nil {
+		t.Fatalf("standard output is not JSON: %v\n%s", err, r.out.String())
+	}
+	if applied.Command != "apply" || applied.Summary.Applied == nil || *applied.Summary.Applied != 1 || applied.Changes[0].Status != "applied" {
+		t.Errorf("apply document: %s", r.out.String())
+	}
+	if code := r.exec("plan", "-o", "json"); code != 0 || !strings.Contains(r.out.String(), `"changes": []`) {
+		t.Errorf("a plan without changes lists none, exit %d:\n%s", code, r.out.String())
 	}
 }

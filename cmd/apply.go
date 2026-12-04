@@ -8,11 +8,13 @@ import (
 	"github.com/charmbracelet/x/term"
 	"github.com/spf13/cobra"
 
+	"github.com/babarot/cf-infra/internal/infra"
 	"github.com/babarot/cf-infra/internal/ui"
 )
 
 func newApplyCmd(env Env) *cobra.Command {
 	var autoApprove bool
+	var output string
 	cmd := &cobra.Command{
 		Use:   "apply [path...]",
 		Short: "Apply the manifests to Cloudflare",
@@ -20,6 +22,13 @@ func newApplyCmd(env Env) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			p := env.Printer
+			if err := infra.ValidateOutput(output, infra.OutputJSON); err != nil {
+				return err
+			}
+			machine := output == infra.OutputJSON
+			if machine && !autoApprove {
+				return errors.New("--output json prints no plan to confirm; pass --auto-approve with it")
+			}
 			confirm := env.Confirm
 			if confirm == nil && !autoApprove {
 				if !term.IsTerminal(os.Stdin.Fd()) {
@@ -31,6 +40,9 @@ func newApplyCmd(env Env) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if machine {
+				quiet(eng)
+			}
 			res, err := eng.Plan(ctx, pathsOrDefault(args))
 			if interrupted(ctx, err) {
 				return interruptedExit(ctx, p)
@@ -39,6 +51,11 @@ func newApplyCmd(env Env) *cobra.Command {
 				return err
 			}
 			if len(res.Changed()) == 0 {
+				if machine {
+					if err := eng.ApplyDocument(res, nil).Write(p.Out()); err != nil {
+						return err
+					}
+				}
 				if len(res.Failed()) > 0 {
 					return &ExitError{Code: 1}
 				}
@@ -64,15 +81,24 @@ func newApplyCmd(env Env) *cobra.Command {
 					return nil
 				}
 			}
-			_, err = eng.Apply(ctx, res)
+			results, err := eng.Apply(ctx, res)
 			// A signal after the last write has nothing left to stop.
 			if err != nil && interrupted(ctx, err) {
 				return interruptedExit(ctx, p)
+			}
+			if machine {
+				if werr := eng.ApplyDocument(res, results).Write(p.Out()); werr != nil {
+					return werr
+				}
+				if err != nil {
+					return &ExitError{Code: 1}
+				}
 			}
 			return err
 		},
 	}
 	cmd.Flags().BoolVar(&autoApprove, "auto-approve", false, "Skip confirmation prompt")
+	cmd.Flags().StringVarP(&output, "output", "o", infra.OutputText, "Output format: text or json (json requires --auto-approve)")
 	return cmd
 }
 

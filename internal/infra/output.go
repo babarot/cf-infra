@@ -1,0 +1,351 @@
+package infra
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+
+	"github.com/babarot/cf-infra/internal/access"
+	"github.com/babarot/cf-infra/internal/dns"
+	"github.com/babarot/cf-infra/internal/tunnel"
+	"github.com/babarot/cf-infra/internal/write"
+)
+
+// Output formats. Markdown is for plan only.
+const (
+	OutputText     = "text"
+	OutputJSON     = "json"
+	OutputMarkdown = "markdown"
+)
+
+// ValidateOutput returns an error unless format is text or one of formats.
+func ValidateOutput(format string, formats ...string) error {
+	if format == "" || format == OutputText || slices.Contains(formats, format) {
+		return nil
+	}
+	return fmt.Errorf("invalid output format %q (use %s)", format, strings.Join(append([]string{OutputText}, formats...), ", "))
+}
+
+// documentFormatVersion is raised only when a field is removed or changes
+// meaning; adding fields keeps it.
+const documentFormatVersion = 1
+
+// Document is the machine-readable result of plan or apply. It is the
+// output's own shape, converted from each kind's plan, so that the plans
+// can change without changing it.
+type Document struct {
+	FormatVersion int           `json:"format_version"`
+	Command       string        `json:"command"`
+	Summary       Summary       `json:"summary"`
+	Changes       []ChangeEntry `json:"changes"`
+	// Warnings are about a planned change; Notes say what plan did not
+	// compare. Neither stops apply.
+	Warnings []Message `json:"warnings"`
+	Notes    []Message `json:"notes"`
+	// Errors are targets left out of the plan.
+	Errors []Message `json:"errors"`
+	API    *APIUsage `json:"api,omitempty"`
+}
+
+// Summary counts what the changes create, update and delete, as the text
+// output does. Applied, Failed and Skipped count changes, and are set only
+// by apply.
+type Summary struct {
+	Create  int  `json:"create"`
+	Update  int  `json:"update"`
+	Delete  int  `json:"delete"`
+	Applied *int `json:"applied,omitempty"`
+	Failed  *int `json:"failed,omitempty"`
+	Skipped *int `json:"skipped,omitempty"`
+}
+
+// ChangeEntry is one planned change: the records of one type and name, a
+// zone setting, an Access policy or application, or a Tunnel's ingress.
+// Before and After are the values the plan shows, not API payloads.
+type ChangeEntry struct {
+	// Target is the manifest target, such as "Zone example.com".
+	Target string `json:"target"`
+	// Resource is dns_records, zone_setting, access_policy,
+	// access_application or tunnel_ingress.
+	Resource string   `json:"resource"`
+	Action   string   `json:"action"`
+	Name     string   `json:"name"`
+	Field    string   `json:"field,omitempty"`
+	Before   any      `json:"before,omitempty"`
+	After    any      `json:"after,omitempty"`
+	Details  []Detail `json:"details,omitempty"`
+
+	// Apply only: applied, failed, unknown, mismatched or skipped.
+	Status string `json:"status,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
+
+// Detail is a part of a change: one record of a set, a field, a rule. An
+// action of "implied" is a change the API makes on its own, shown before
+// it happens (ADR-001); "keep" is a value that stays, shown where order or
+// the whole set matters.
+type Detail struct {
+	Field   string   `json:"field"`
+	Action  string   `json:"action"`
+	Before  any      `json:"before,omitempty"`
+	After   any      `json:"after,omitempty"`
+	Details []Detail `json:"details,omitempty"`
+}
+
+// Message is a warning, a note or an error, with its target.
+type Message struct {
+	Target  string `json:"target,omitempty"`
+	Message string `json:"message"`
+}
+
+// APIUsage is the run's Cloudflare API usage.
+type APIUsage struct {
+	Requests int64 `json:"requests"`
+}
+
+// Write prints the document as indented JSON.
+func (d Document) Write(w io.Writer) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false)
+	return enc.Encode(d)
+}
+
+// PlanDocument converts a plan.
+func (e *Engine) PlanDocument(r *PlanResult) Document {
+	d := Document{FormatVersion: documentFormatVersion, Command: "plan",
+		Changes: []ChangeEntry{}, Warnings: []Message{}, Notes: []Message{}, Errors: []Message{}}
+	d.Summary.Create, d.Summary.Update, d.Summary.Delete = r.Counts()
+	for _, t := range r.Targets {
+		label := t.Label()
+		if t.Err != nil {
+			d.Errors = append(d.Errors, Message{Target: label, Message: t.Err.Error()})
+			continue
+		}
+		if !t.HasChanges() {
+			continue
+		}
+		changes, warnings, notes := targetChanges(t)
+		d.Changes = append(d.Changes, changes...)
+		for _, w := range warnings {
+			d.Warnings = append(d.Warnings, Message{Target: label, Message: w})
+		}
+		for _, n := range notes {
+			d.Notes = append(d.Notes, Message{Target: label, Message: n})
+		}
+	}
+	d.API = &APIUsage{Requests: e.Client.Requests()}
+	return d
+}
+
+// ApplyDocument converts a plan and what apply did with it. Each change
+// gets the status of the write that carried it; a change whose write was
+// not sent, because an earlier one stopped the target or a target it
+// depends on did not succeed, is skipped.
+func (e *Engine) ApplyDocument(r *PlanResult, results []ApplyResult) Document {
+	d := e.PlanDocument(r)
+	d.Command = "apply"
+	byTarget := map[string]ApplyResult{}
+	for _, res := range results {
+		byTarget[res.Target.Label()] = res
+	}
+	applied, failed, skipped := 0, 0, 0
+	for i := range d.Changes {
+		c := &d.Changes[i]
+		res, ok := byTarget[c.Target]
+		switch {
+		case !ok:
+			c.Status = "skipped"
+		case res.Blocked != nil:
+			c.Status, c.Error = "skipped", fmt.Sprintf("not run: %s, which it depends on, did not succeed", res.Blocked.Label())
+		default:
+			c.Status, c.Error = opStatus(res.Ops, opName(*c))
+		}
+		switch c.Status {
+		case "applied":
+			applied++
+		case "skipped":
+			skipped++
+		default:
+			failed++
+		}
+	}
+	d.Summary.Applied, d.Summary.Failed, d.Summary.Skipped = &applied, &failed, &skipped
+	d.API = &APIUsage{Requests: e.Client.Requests()}
+	return d
+}
+
+// opName is the write that carries a change: a zone setting is written on
+// its own, the records of a zone in one batch, and an Access object or a
+// Tunnel's ingress in one request.
+func opName(c ChangeEntry) string {
+	switch c.Resource {
+	case "zone_setting":
+		return c.Name
+	case "dns_records":
+		return "records"
+	}
+	return ""
+}
+
+// opStatus finds the write named name ("" for a target with one write) and
+// says how it went; a write never sent after one that stopped is skipped.
+func opStatus(ops []Op, name string) (string, string) {
+	for _, op := range ops {
+		if name != "" && op.Name != name {
+			continue
+		}
+		o := op.Outcome
+		msg := ""
+		if o.Err != nil {
+			msg = o.Err.Error()
+		}
+		if len(o.Mismatches) > 0 {
+			msg = strings.TrimPrefix(msg+"; "+strings.Join(o.Mismatches, "; "), "; ")
+		}
+		switch o.Result {
+		case write.Succeeded:
+			return "applied", ""
+		case write.Failed:
+			return "failed", msg
+		case write.Mismatched:
+			return "mismatched", msg
+		default:
+			return "unknown", msg
+		}
+	}
+	return "skipped", "not sent: an earlier write of this target did not succeed"
+}
+
+// targetChanges converts one target's plan.
+func targetChanges(t *Target) (changes []ChangeEntry, warnings, notes []string) {
+	label := t.Label()
+	if t.Settings != nil {
+		for _, ch := range t.Settings.Changes {
+			changes = append(changes, ChangeEntry{Target: label, Resource: "zone_setting", Action: "update", Name: ch.ID, Before: ch.Old, After: ch.New})
+		}
+	}
+	if t.DNS != nil && t.DNS.HasChanges() {
+		for _, rr := range t.DNS.RRsets {
+			changes = append(changes, rrsetEntry(label, rr))
+			warnings = append(warnings, rr.Warnings...)
+		}
+		notes = append(notes, t.DNS.Notes...)
+	}
+	if t.Access != nil {
+		changes = append(changes, accessEntry(label, t.Kind, t.Access))
+		warnings = append(warnings, t.Access.Notes...)
+	}
+	if t.Tunnel != nil {
+		changes = append(changes, ingressEntry(label, t.Tunnel))
+		warnings = append(warnings, t.Tunnel.Notes...)
+	}
+	return changes, warnings, notes
+}
+
+func action(op dns.Op) string {
+	switch op {
+	case dns.OpCreate:
+		return "create"
+	case dns.OpDelete:
+		return "delete"
+	case dns.OpKeep:
+		return "keep"
+	}
+	return "update"
+}
+
+func rrsetEntry(label string, rr dns.RRsetChange) ChangeEntry {
+	c := ChangeEntry{Target: label, Resource: "dns_records", Action: action(rr.Op), Name: rr.Name, Field: rr.Type}
+	for _, l := range rr.Lines {
+		// One detail per record; its content is the value, and the
+		// fields written or changed with it are its details.
+		d := Detail{Field: "record", Action: action(l.Op)}
+		switch l.Op {
+		case dns.OpDelete:
+			d.Before = l.Content
+		case dns.OpUpdate:
+			if l.OldContent != "" {
+				d.Before = l.OldContent
+			}
+			d.After = l.Content
+		default:
+			d.After = l.Content
+		}
+		if l.Tunnel != "" {
+			d.Details = append(d.Details, Detail{Field: "tunnel", Action: d.Action, After: l.Tunnel})
+		}
+		for _, f := range l.Fields {
+			fd := Detail{Field: f.Name, Action: "update", After: f.New}
+			if f.Old != "" {
+				fd.Before = f.Old
+			}
+			if l.Op == dns.OpCreate {
+				fd.Action = "create"
+			}
+			d.Details = append(d.Details, fd)
+		}
+		for _, im := range l.Implied {
+			d.Details = append(d.Details, Detail{Field: im.Field, Action: "implied", Before: im.Old, After: im.New})
+		}
+		c.Details = append(c.Details, d)
+	}
+	return c
+}
+
+func accessEntry(label, kind string, p *access.Plan) ChangeEntry {
+	resource := "access_policy"
+	if strings.HasSuffix(kind, "Application") {
+		resource = "access_application"
+	}
+	c := ChangeEntry{Target: label, Resource: resource, Action: "update", Name: p.Name}
+	if p.Create {
+		c.Action = "create"
+	}
+	for _, l := range p.Lines {
+		c.Details = append(c.Details, accessDetail(l))
+	}
+	return c
+}
+
+func accessDetail(l access.Line) Detail {
+	d := Detail{Field: l.Key}
+	switch l.Op {
+	case "+":
+		d.Action, d.After = "create", l.Value
+	case "-":
+		d.Action, d.Before = "delete", l.Value
+	case "↳":
+		d.Action, d.Before, d.After = "implied", l.Old, l.New
+	default:
+		d.Action = "update"
+		if l.Old != "" || l.New != "" {
+			d.Before, d.After = l.Old, l.New
+		}
+	}
+	for _, ch := range l.Children {
+		d.Details = append(d.Details, accessDetail(ch))
+	}
+	return d
+}
+
+func ingressEntry(label string, p *tunnel.Plan) ChangeEntry {
+	c := ChangeEntry{Target: label, Resource: "tunnel_ingress", Action: "update", Name: p.Name, Field: "ingress"}
+	for _, l := range p.Lines {
+		d := Detail{Field: l.Rule.Show()}
+		switch l.Op {
+		case "+":
+			d.Action, d.After = "create", l.Rule.Service
+		case "-":
+			d.Action, d.Before = "delete", l.Rule.Service
+		case "~":
+			d.Action, d.After = "reorder", l.Rule.Service
+		default:
+			d.Action, d.After = "keep", l.Rule.Service
+		}
+		c.Details = append(c.Details, d)
+	}
+	return c
+}
