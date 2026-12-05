@@ -15,11 +15,22 @@ import (
 // Step is one write apply sent for a database and its outcome.
 type Step struct {
 	// Name is create or read_replication.
-	Name string
-	// Changes is 1 for the database's first write and 0 for the other,
-	// since the plan counts the database as one change (Plan.Counts).
-	Changes int
+	Name    string
 	Outcome write.Outcome
+}
+
+// Writes returns how many writes apply sends for the plan when each
+// succeeds. The database is one change (Plan.Counts), applied only when
+// all of them are.
+func (p *Plan) Writes() int {
+	n := 0
+	if p.Create {
+		n++
+	}
+	if p.ReadReplication != "" {
+		n++
+	}
+	return n
 }
 
 // Apply creates the database if the plan says so, then sends its read
@@ -29,11 +40,7 @@ func Apply(ctx context.Context, c *cf.Client, accountID string, p *Plan) []Step 
 	var steps []Step
 	run := func(name string, f func() write.Outcome) bool {
 		out := f()
-		changes := 0
-		if len(steps) == 0 {
-			changes = 1
-		}
-		steps = append(steps, Step{Name: name, Changes: changes, Outcome: out})
+		steps = append(steps, Step{Name: name, Outcome: out})
 		return out.Result == write.Succeeded
 	}
 	id := p.ID

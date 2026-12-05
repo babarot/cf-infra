@@ -206,8 +206,8 @@ func TestD1Limit(t *testing.T) {
 }
 
 // TestD1CreateThenReplicationFails checks that a failed write of read
-// replication after the creation reports the creation as applied, and
-// that each change gets the status of its write.
+// replication after the creation counts the database as failed, while the
+// creation's entry is applied: each change gets the status of its write.
 func TestD1CreateThenReplicationFails(t *testing.T) {
 	w := newWorld(t)
 	fake := w.fake()
@@ -223,7 +223,9 @@ func TestD1CreateThenReplicationFails(t *testing.T) {
 	if err == nil || len(results[0].Ops) != 2 || stoppedWith(results[0]) != write.Unknown {
 		t.Fatalf("want the creation applied and read replication unknown: %v %+v\n%s", err, results, w.out.String())
 	}
-	w.mustContain("read_replication: unknown", "Applied before it: create", "Run plan to see the database as it is", "1 change applied, 1 target failed")
+	// The database is one change, and not every write of it was applied:
+	// it counts as failed, in the text and in the document.
+	w.mustContain("read_replication: unknown", "Applied before it: create", "Run plan to see the database as it is", "0 changes applied, 1 target failed")
 	doc := w.engine().ApplyDocument(res, results)
 	got := map[string]string{}
 	for _, c := range doc.Changes {
@@ -232,10 +234,11 @@ func TestD1CreateThenReplicationFails(t *testing.T) {
 	if want := map[string]string{"": "applied", "read_replication.mode": "unknown"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("statuses: %v", got)
 	}
-	// The database is one change, applied with its creation, as the text
-	// says.
-	if *doc.Summary.Applied != 1 || *doc.Summary.Failed != 0 || *doc.Summary.Skipped != 0 {
+	if *doc.Summary.Applied != 0 || *doc.Summary.Failed != 1 || *doc.Summary.Skipped != 0 {
 		t.Errorf("summary: %d applied, %d failed, %d skipped", *doc.Summary.Applied, *doc.Summary.Failed, *doc.Summary.Skipped)
+	}
+	if len(doc.Errors) != 1 || doc.Errors[0].Target != "D1Database acme/app" || doc.Errors[0].Message != "read_replication: unknown: HTTP 500: injected failure (code 7500)" {
+		t.Errorf("errors: %+v", doc.Errors)
 	}
 }
 

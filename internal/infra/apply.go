@@ -54,6 +54,36 @@ func (r ApplyResult) Stopped() (Op, bool) {
 	return Op{}, false
 }
 
+// stepWrites returns, for a bucket or a database, how many writes apply
+// sends for it when each succeeds; ok is false for other targets. Such a
+// target is one change, however many writes carry it.
+func (t *Target) stepWrites() (n int, ok bool) {
+	switch {
+	case t.Bucket != nil:
+		return t.Bucket.Writes(), true
+	case t.Database != nil:
+		return t.Database.Writes(), true
+	}
+	return 0, false
+}
+
+// allWritesApplied reports whether a bucket or a database counts as one
+// change applied: every write it plans was sent, and applied says each
+// result counts. A write that was not sent, after one that did not
+// succeed, is not applied.
+func (r ApplyResult) allWritesApplied(applied func(write.Result) bool) bool {
+	n, _ := r.Target.stepWrites()
+	if r.Blocked != nil || len(r.Ops) != n {
+		return false
+	}
+	for _, op := range r.Ops {
+		if !applied(op.Outcome.Result) {
+			return false
+		}
+	}
+	return true
+}
+
 // ConfirmTitle is the question apply asks.
 func (r *PlanResult) ConfirmTitle() string {
 	c, u, d := r.Counts()
@@ -112,21 +142,27 @@ func (e *Engine) Apply(ctx context.Context, res *PlanResult) ([]ApplyResult, err
 		} else if t.Bucket != nil {
 			r = ApplyResult{Target: t}
 			for _, s := range r2.Apply(ctx, e.Client, t.account.ID, t.Bucket) {
-				r.Ops = append(r.Ops, Op{Name: s.Name, Changes: s.Changes, Outcome: s.Outcome})
+				r.Ops = append(r.Ops, Op{Name: s.Name, Outcome: s.Outcome})
 			}
 		} else if t.Database != nil {
 			r = ApplyResult{Target: t}
 			for _, s := range d1.Apply(ctx, e.Client, t.account.ID, t.Database) {
-				r.Ops = append(r.Ops, Op{Name: s.Name, Changes: s.Changes, Outcome: s.Outcome})
+				r.Ops = append(r.Ops, Op{Name: s.Name, Outcome: s.Outcome})
 			}
 		} else {
 			r = e.applyZone(ctx, t)
 		}
 		took := e.now().Sub(began).Seconds()
 		results = append(results, r)
-		for _, op := range r.Ops {
-			if op.Outcome.Result.Applied() {
-				applied += op.Changes
+		if _, ok := t.stepWrites(); ok {
+			if r.allWritesApplied(write.Result.Applied) {
+				applied++
+			}
+		} else {
+			for _, op := range r.Ops {
+				if op.Outcome.Result.Applied() {
+					applied += op.Changes
+				}
 			}
 		}
 		switch {

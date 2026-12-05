@@ -58,7 +58,9 @@ type Document struct {
 // Summary counts what the changes create, update and delete, as the text
 // output does. Applied, Failed and Skipped count changes, and are set only
 // by apply. A bucket or a database counts as one change, as in Create and
-// Update, though each of its writes has an entry with its own status.
+// Update, though each of its writes has an entry with its own status: it
+// is applied when all its writes were, and failed otherwise, with each
+// write that did not succeed in the document's errors.
 type Summary struct {
 	Create  int  `json:"create"`
 	Update  int  `json:"update"`
@@ -187,7 +189,8 @@ func (e *Engine) ApplyDocument(r *PlanResult, results []ApplyResult) Document {
 	}
 	applied, failed, skipped := 0, 0, 0
 	// A bucket or a database is one change in the plan's counts, however
-	// many writes carry it; the summary counts it once, as the text does.
+	// many writes carry it; the summary counts it once, as the text does,
+	// as applied only when all its writes were.
 	counted := map[*Target]bool{}
 	for i := range d.Changes {
 		c := &d.Changes[i]
@@ -201,19 +204,31 @@ func (e *Engine) ApplyDocument(r *PlanResult, results []ApplyResult) Document {
 		default:
 			c.Status, c.Error = opStatus(res.Ops, opName(*c))
 		}
-		if t.Bucket != nil || t.Database != nil {
+		if _, steps := t.stepWrites(); steps {
 			if counted[t] {
 				continue
 			}
 			counted[t] = true
-			// The first write carries the change (r2.Step, d1.Step).
+			// The change is applied only when every write was. A write
+			// applied with a different result counts as failed, as an entry
+			// of another kind does.
 			switch {
-			case !ok || res.Blocked != nil || len(res.Ops) == 0:
+			case !ok || res.Blocked != nil:
 				skipped++
-			case res.Ops[0].Outcome.Result.Applied():
+			case res.allWritesApplied(func(r write.Result) bool { return r == write.Succeeded }):
 				applied++
 			default:
 				failed++
+			}
+			// Each write that did not succeed is an error of the document,
+			// so that the summary and the errors show a target that was
+			// partly applied.
+			for _, op := range res.Ops {
+				if op.Outcome.Result == write.Succeeded {
+					continue
+				}
+				status, msg := opStatus([]Op{op}, op.Name)
+				d.Errors = append(d.Errors, Message{Target: t.Label(), Message: strings.TrimSuffix(op.Name+": "+status+": "+msg, ": ")})
 			}
 			continue
 		}

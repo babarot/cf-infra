@@ -14,11 +14,21 @@ import (
 // Step is one write apply sent for a bucket and its outcome.
 type Step struct {
 	// Name is create, cors, lifecycle or managed_domain.
-	Name string
-	// Changes is 1 for the bucket's first write and 0 for the others,
-	// since the plan counts the bucket as one change (Plan.Counts).
-	Changes int
+	Name    string
 	Outcome write.Outcome
+}
+
+// Writes returns how many writes apply sends for the plan when each
+// succeeds. The bucket is one change (Plan.Counts), applied only when all
+// of them are.
+func (p *Plan) Writes() int {
+	n := 0
+	for _, w := range []bool{p.Create, p.CORS != nil, p.Lifecycle != nil, p.ManagedDomain != nil} {
+		if w {
+			n++
+		}
+	}
+	return n
 }
 
 // Apply creates the bucket if the plan says so, then sends its CORS,
@@ -29,11 +39,7 @@ func Apply(ctx context.Context, c *cf.Client, accountID string, p *Plan) []Step 
 	var steps []Step
 	run := func(name string, f func() write.Outcome) bool {
 		out := f()
-		changes := 0
-		if len(steps) == 0 {
-			changes = 1
-		}
-		steps = append(steps, Step{Name: name, Changes: changes, Outcome: out})
+		steps = append(steps, Step{Name: name, Outcome: out})
 		return out.Result == write.Succeeded
 	}
 	if p.Create && !run("create", func() write.Outcome { return create(ctx, c, accountID, p) }) {
