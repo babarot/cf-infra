@@ -25,22 +25,22 @@ type File struct {
 	Left []string
 }
 
-// Target names what to import: Kind is "zone", "access" or "tunnel", and
-// Name is a zone or Tunnel name (empty for access).
+// Target names what to import: Kind is "zone", "access", "tunnel" or
+// "r2", and Name is a zone or Tunnel name (empty for access and r2).
 type Target struct {
 	Kind, Name string
 }
 
-// ParseTarget reads zone/<name>, access or tunnel/<name>.
+// ParseTarget reads zone/<name>, access, tunnel/<name> or r2.
 func ParseTarget(s string) (Target, error) {
-	if s == "access" {
-		return Target{Kind: "access"}, nil
+	if s == "access" || s == "r2" {
+		return Target{Kind: s}, nil
 	}
 	kind, name, ok := strings.Cut(s, "/")
 	if ok && name != "" && (kind == "zone" || kind == "tunnel") {
 		return Target{Kind: kind, Name: name}, nil
 	}
-	return Target{}, fmt.Errorf("%q is not a target: write zone/<name>, access or tunnel/<name>", s)
+	return Target{}, fmt.Errorf("%q is not a target: write zone/<name>, access, tunnel/<name> or r2", s)
 }
 
 // Error is a target that could not be read; nothing is written for it.
@@ -59,8 +59,8 @@ type Importer struct {
 	tunnels  map[string][]resolve.Tunnel
 }
 
-// Build reads what the targets name, every zone, Access and Tunnel the
-// token can see when there are none, and returns the files. A target that
+// Build reads what the targets name, every zone, Access, Tunnel and R2
+// bucket the token can see when there are none, and returns the files. A target that
 // cannot be read is returned as an Error, and the others still are.
 func (im *Importer) Build(ctx context.Context, targets []Target) ([]File, []*Error, error) {
 	var err error
@@ -81,7 +81,7 @@ func (im *Importer) Build(ctx context.Context, targets []Target) ([]File, []*Err
 				targets = append(targets, Target{Kind: "zone", Name: z.Name})
 			}
 		}
-		targets = append(targets, Target{Kind: "access"})
+		targets = append(targets, Target{Kind: "access"}, Target{Kind: "r2"})
 	}
 	var files []File
 	var errs []*Error
@@ -105,6 +105,11 @@ func (im *Importer) Build(ctx context.Context, targets []Target) ([]File, []*Err
 		case "tunnel":
 			f, err := im.tunnelByName(ctx, t.Name)
 			add("tunnel/"+t.Name, f, err)
+		case "r2":
+			for _, a := range im.accounts {
+				f, err := im.r2Buckets(ctx, a)
+				add("r2 "+a.Name, f, err)
+			}
 		}
 	}
 	if all {

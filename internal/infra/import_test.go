@@ -85,6 +85,25 @@ func TestImportThenPlanIsEmpty(t *testing.T) {
 	fake.AddApp(account, map[string]any{"name": "multi", "domain": "a." + zone, "session_duration": "24h",
 		"destinations": []any{map[string]any{"type": "public", "uri": "a." + zone}, map[string]any{"type": "public", "uri": "b." + zone}}})
 	fake.AddApp(account, map[string]any{"name": "crm", "type": "saas"})
+	images := fake.AddR2Bucket(account, "default", "images", "WEUR")
+	fake.UpdateR2Bucket(account, images, func(b *cffake.R2Bucket) {
+		b.ManagedDomain = true
+		b.CORS = []any{
+			map[string]any{"id": "web", "allowed": map[string]any{"origins": []any{"https://a.example.com", "https://b.example.com"}, "methods": []any{"GET", "HEAD"}, "headers": []any{"x-a"}},
+				"exposeHeaders": []any{"etag"}, "maxAgeSeconds": float64(3600)},
+			map[string]any{"allowed": map[string]any{"origins": []any{"*"}, "methods": []any{"PUT"}}},
+		}
+		b.Lifecycle = append(b.Lifecycle,
+			map[string]any{"id": "archive", "enabled": false, "conditions": map[string]any{"prefix": "logs/"},
+				"deleteObjectsTransition": map[string]any{"condition": map[string]any{"type": "Date", "date": "2030-01-01T00:00:00.000Z"}},
+				"storageClassTransitions": []any{map[string]any{"condition": map[string]any{"type": "Age", "maxAge": float64(2592000)}, "storageClass": "InfrequentAccess"}}})
+	})
+	fake.AddR2Bucket(account, "eu", "images", "EEUR")
+	legacy := fake.AddR2Bucket(account, "default", "legacy", "OC")
+	fake.UpdateR2Bucket(account, legacy, func(b *cffake.R2Bucket) {
+		b.CORS = []any{map[string]any{"allowed": map[string]any{"origins": []any{"*"}, "methods": []any{"GET"}}, "future": true}}
+		b.Lifecycle = []any{}
+	})
 	before := len(fake.Writes())
 
 	res := w.importAll()
@@ -112,9 +131,22 @@ func TestImportThenPlanIsEmpty(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(w.dir, "tunnels/laptop.yaml")); err == nil {
 		t.Error("a local Tunnel was written")
 	}
+	rf := w.file("r2.yaml")
+	for _, want := range []string{
+		"location_hint: weur", "jurisdiction: eu", "location_hint: oc", "enabled: true", "id: Default Multipart Abort Rule",
+		`date: "2030-01-01T00:00:00.000Z"`, "storage_class: InfrequentAccess", "max_age_seconds: 3600",
+		"# cors is not written: they have fields cf-infra does not know: future", "lifecycle: []",
+	} {
+		if !strings.Contains(rf, want) {
+			t.Errorf("the R2 file does not hold %q:\n%s", want, rf)
+		}
+	}
+	if strings.Count(rf, "kind: R2Bucket") != 3 || strings.Count(rf, "location_hint") != 2 {
+		t.Errorf("the R2 file:\n%s", rf)
+	}
 
 	if os.Getenv("SHOW_IMPORT") != "" {
-		t.Log(w.out.String() + "\n" + zf + "\n" + af)
+		t.Log(w.out.String() + "\n" + zf + "\n" + af + "\n" + rf)
 	}
 	w.out.Reset()
 	plan := w.plan()

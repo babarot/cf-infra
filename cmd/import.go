@@ -13,10 +13,10 @@ func newImportCmd(env Env) *cobra.Command {
 		Short: "Write manifests from what Cloudflare holds",
 		Long: `Write manifests from what Cloudflare holds, so that plan shows no changes.
 
-A target is zone/<name>, access or tunnel/<name>. With none, every zone,
-the Access of every account and every Tunnel whose ingress Cloudflare
-holds are written. Files go under --dir: zones/<zone>.yaml, access.yaml
-and tunnels/<name>.yaml. Import writes new files only, and writes nothing
+A target is zone/<name>, access, tunnel/<name> or r2. With none, every
+zone, the Access of every account, every Tunnel whose ingress Cloudflare
+holds and the R2 buckets of every account are written. Files go under
+--dir: zones/<zone>.yaml, access.yaml, tunnels/<name>.yaml and r2.yaml. Import writes new files only, and writes nothing
 if one of them exists. It only reads from Cloudflare.`,
 		Args: cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
