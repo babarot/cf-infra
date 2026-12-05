@@ -346,4 +346,21 @@ func TestD1ErrorsHoldNoIDs(t *testing.T) {
 		leaks(t, "apply", w.out.String())
 		documents(t, w, "apply", res, results)
 	})
+	t.Run("import", func(t *testing.T) {
+		w := newWorld(t)
+		fake := w.fake()
+		id := fake.AddD1Database(account, "app", "")
+		fake.D1ReadHook = func(path string) (int, int) {
+			if path != "" {
+				return 500, 7500
+			}
+			return 0, 0
+		}
+		res := w.importAll()
+		if len(res.Errors) != 1 || !strings.Contains(w.out.String(), "HTTP 500") {
+			t.Fatalf("want the D1 import reported: %v\n%s", res.Errors, w.out.String())
+		}
+		leaks(t, "import", w.out.String(), id)
+		leaks(t, "import error", res.Errors[0].Error(), id)
+	})
 }

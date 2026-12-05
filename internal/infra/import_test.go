@@ -104,6 +104,14 @@ func TestImportThenPlanIsEmpty(t *testing.T) {
 		b.CORS = []any{map[string]any{"allowed": map[string]any{"origins": []any{"*"}, "methods": []any{"GET"}}, "future": true}}
 		b.Lifecycle = []any{}
 	})
+	fake.AddD1Database(account, "app", "")
+	fake.AddD1Database(account, "events", "eu")
+	fake.UpdateD1Database(account, "events", func(d *cffake.D1Database) {
+		d.ReadReplication = map[string]any{"mode": "auto"}
+		d.NumTables = 3
+	})
+	fake.AddD1Database(account, "future", "")
+	fake.UpdateD1Database(account, "future", func(d *cffake.D1Database) { d.ReadReplication["regions"] = []any{"weur"} })
 	before := len(fake.Writes())
 
 	res := w.importAll()
@@ -145,8 +153,23 @@ func TestImportThenPlanIsEmpty(t *testing.T) {
 		t.Errorf("the R2 file:\n%s", rf)
 	}
 
+	df := w.file("d1.yaml")
+	for _, want := range []string{
+		"name: app\nspec:\n  read_replication:\n    mode: disabled\n",
+		"name: events\n  jurisdiction: eu\nspec:\n  read_replication:\n    mode: auto\n",
+		"# read_replication is not written: it has fields cf-infra does not know: regions",
+		"name: future\nspec: {}\n",
+	} {
+		if !strings.Contains(df, want) {
+			t.Errorf("the D1 file does not hold %q:\n%s", want, df)
+		}
+	}
+	if strings.Count(df, "kind: D1Database") != 3 || strings.Contains(df, "location_hint") {
+		t.Errorf("the D1 file:\n%s", df)
+	}
+
 	if os.Getenv("SHOW_IMPORT") != "" {
-		t.Log(w.out.String() + "\n" + zf + "\n" + af + "\n" + rf)
+		t.Log(w.out.String() + "\n" + zf + "\n" + af + "\n" + rf + "\n" + df)
 	}
 	w.out.Reset()
 	plan := w.plan()
