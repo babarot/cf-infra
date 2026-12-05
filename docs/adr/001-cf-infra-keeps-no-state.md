@@ -16,7 +16,7 @@ gh-infra solved the same problem for GitHub by keeping no state: every `plan` re
 - Every change keeps three principles, because `plan` is the only review:
   1. `apply` does what `plan` shows, and nothing else. A change the API makes on its own as a consequence of a requested one is shown in the plan before it is applied.
   2. What a manifest leaves out is left alone. A field that is not written is neither compared nor changed. A resource that is not written is not touched. Objects the API replaces whole on `PUT` (Access, Tunnel configurations) are sent whole, with the fields the manifest does not write sent back as they were read (ADR-005).
-  3. After `apply`, `plan` shows no changes. One `apply` converges.
+  3. After `apply`, `plan` shows no changes. One `apply` converges. [ADR-011](011-cf-infra-declares-what-exists.md) states the exceptions: a zone created by `apply`, and a new Worker whose routes wait for its first deploy.
 - Deletion is never inferred from the absence of something the manifest does not write. Two kinds of collection are distinguished:
   - A collection of independent entries (the types and names of a zone's DNS records) deletes entries it does not list only when its manifest sets the collection to `authoritative` in `reconcile` (`reconcile: {records: authoritative}`) and the collection is present. The default is `additive`. The vocabulary is the one gh-infra uses.
   - A value that is declared whole when it is written (the records of one type and name, an application's ordered list of policies, a Tunnel's ingress) is replaced by what the manifest lists, without `reconcile`, and the plan shows every entry it removes. Which values are declared whole is recorded where each is decided (ADR-002, ADR-003).

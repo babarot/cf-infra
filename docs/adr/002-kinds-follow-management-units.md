@@ -22,7 +22,7 @@ Access policies are account-level objects shared by applications. In the account
 - An application's hostnames are written only as `domain`, one hostname without a path. Its destinations (each public hostname of the application, a Worker, or a private address) are not modeled in v1beta1: they are sent back as read, and the dependencies of ADR-006 use every hostname they hold. An application whose destinations cannot be written as one `domain` is managed in its other fields only, and import leaves its `domain` out with a comment saying why and that the manifest cannot recreate it. A path in `domain` and a `destinations` field may be added later, compatibly, once Worker and private destinations are measured.
 - An Access application is identified by `metadata.name`, not by its domain, so that the domain can change without recreating the application. Names are not unique in the API; two remote applications with the same name are an error at plan.
 - What cf-infra creates and what it only changes:
-  - Zones and Tunnels are not created or deleted. A name that does not exist is an error at plan. Creating a Tunnel produces a secret, and deleting one cannot be undone.
+  - Zones and Tunnels are not created or deleted. A name that does not exist is an error at plan. Creating a Tunnel produces a secret, and deleting one cannot be undone. Superseded for creation by [ADR-011](011-cf-infra-declares-what-exists.md): zones and Tunnels are created, never deleted.
   - DNS records and Access applications and policies are created. Access applications and policies are not deleted by the first version.
   - Write-only values (service tokens, identity provider secrets, Tunnel secrets) are out of scope, because they cannot be read back and compared.
 - Only Tunnels whose configuration Cloudflare manages are managed. A manifest that names a Tunnel configured locally is an error at plan for that Tunnel, and the run exits non-zero. Skipping it with a warning was rejected: a manifest that is never applied would keep passing CI.
@@ -50,4 +50,4 @@ Access policies are account-level objects shared by applications. In the account
 ## Not decided here
 
 - `ZoneSet`, a kind that applies the same defaults to several zones as gh-infra's `RepositorySet` does for repositories. It is planned after the first version and gets its own ADR when it is implemented. Record names relative to the zone are allowed in manifests so that a `ZoneSet` can reuse them.
-- Kinds beyond the four above (rulesets, R2, KV and so on). Workers and the resources bound to them stay with each application's `cloudflare.config.ts`.
+- Kinds beyond the four above (rulesets, R2, KV and so on). Workers and the resources bound to them stay with each application's `cloudflare.config.ts`. Superseded for Workers, R2 and D1 by [ADR-011](011-cf-infra-declares-what-exists.md).
