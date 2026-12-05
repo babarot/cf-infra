@@ -32,6 +32,7 @@ func Validate(set *Set) (Errors, []Warning) {
 		}
 	}
 	errs = append(errs, validateAccess(set)...)
+	errs = append(errs, validateR2(set)...)
 	return errs, warns
 }
 
