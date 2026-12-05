@@ -77,9 +77,9 @@ func (t *Target) stepWrites() (n int, ok bool) {
 }
 
 // allWritesApplied reports whether a target applied as a sequence of
-// writes (see stepWrites) counts as one change applied: every write it plans was sent, and applied says each
-// result counts. A write that was not sent, after one that did not
-// succeed, is not applied.
+// writes (see stepWrites) counts as one change applied: every write it
+// plans was sent, and applied says each result counts. A write that was
+// not sent, after one that did not succeed, is not applied.
 func (r ApplyResult) allWritesApplied(applied func(write.Result) bool) bool {
 	n, _ := r.Target.stepWrites()
 	if r.Blocked != nil || len(r.Ops) != n {
