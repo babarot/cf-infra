@@ -319,7 +319,7 @@ func TestR2Exposure(t *testing.T) {
 	w := newWorld(t)
 	fake := w.fake()
 	key := fake.AddR2Bucket(account, "default", "images", "ENAM")
-	fake.UpdateR2Bucket(account, key, func(b *cffake.R2Bucket) { b.CustomDomains = []string{"img.example.com"} })
+	fake.AddR2CustomDomain(account, key, w.fakeZone(), "img.example.com", true, "")
 	fake.AddApp(account, map[string]any{"name": "images", "domain": "img.example.com"})
 	w.r2Manifest(bucketDoc("", "  managed_domain: { enabled: true }\n"))
 	res := w.plan()

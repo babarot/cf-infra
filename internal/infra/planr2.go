@@ -10,7 +10,6 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
-	"github.com/babarot/cf-infra/internal/access"
 	"github.com/babarot/cf-infra/internal/cf"
 	"github.com/babarot/cf-infra/internal/manifest"
 	"github.com/babarot/cf-infra/internal/r2"
@@ -30,9 +29,10 @@ func bucketName(account string, m manifest.R2BucketMetadata) string {
 // planR2 resolves the accounts of the bucket targets, looks each bucket up
 // in its jurisdiction and plans it. A bucket that does not exist is planned
 // as a creation only when its name is known to be absent from every
-// jurisdiction (ADR-011). Buckets depend on no target and no target
-// depends on them.
-func (e *Engine) planR2(ctx context.Context, res *PlanResult, accounts *accountCache) error {
+// jurisdiction (ADR-011). A bucket that writes custom domains depends on
+// the Access applications protecting them (linkZones); nothing depends on
+// buckets.
+func (e *Engine) planR2(ctx context.Context, res *PlanResult, accounts *accountCache, set *manifest.Set, wr *workerReader) error {
 	var targets []*Target
 	for _, t := range res.Targets {
 		if t.bucketDoc != nil {
@@ -70,7 +70,7 @@ func (e *Engine) planR2(ctx context.Context, res *PlanResult, accounts *accountC
 		}
 	}
 
-	r := &r2Reader{c: e.Client, lookups: map[string]*lookupEntry{}, apps: map[string]*appsEntry{}}
+	r := &r2Reader{c: e.Client, lookups: map[string]*lookupEntry{}}
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(fetchConcurrency)
 	for _, t := range targets {
@@ -79,7 +79,7 @@ func (e *Engine) planR2(ctx context.Context, res *PlanResult, accounts *accountC
 		}
 		g.Go(func() error {
 			began := e.now()
-			e.planBucket(gctx, t, r)
+			e.planBucket(gctx, res, t, r, set, wr)
 			t.elapsed = e.now().Sub(began)
 			return nil
 		})
@@ -116,7 +116,7 @@ func (e *Engine) planR2(ctx context.Context, res *PlanResult, accounts *accountC
 }
 
 // planBucket reads what a bucket's manifest needs and plans it.
-func (e *Engine) planBucket(ctx context.Context, t *Target, r *r2Reader) {
+func (e *Engine) planBucket(ctx context.Context, res *PlanResult, t *Target, r *r2Reader, set *manifest.Set, wr *workerReader) {
 	m := t.bucketDoc.Metadata
 	spec := t.bucketDoc.Spec
 	j := m.BucketJurisdiction()
@@ -126,38 +126,65 @@ func (e *Engine) planBucket(ctx context.Context, t *Target, r *r2Reader) {
 		t.Err = fmt.Errorf("the bucket cannot be read: %s", describeWith(err, r2.ReadPermission))
 		return
 	}
-	in := r2.Input{Name: m.Name, Jurisdiction: j, Spec: spec, Bucket: b}
+	in := r2.Input{Name: m.Name, Jurisdiction: j, Spec: spec, Bucket: b, AuthoritativeDomains: t.bucketDoc.CustomDomainsMode() == manifest.Authoritative}
+	var managedErr error
+	enabled := false
 	if b == nil {
 		if err := r.establishAbsent(ctx, acc, j, m.Name); err != nil {
 			t.Err = err
 			return
 		}
-		t.Bucket = r2.Build(in)
-		if len(t.Bucket.Errors) > 0 {
-			t.Err = errors.New(strings.Join(t.Bucket.Errors, "\n"))
+		in.Remote = r2.Predicted()
+	} else {
+		if spec.CORS != nil {
+			if in.Remote.CORS, err = r2.FetchCORS(ctx, e.Client, acc, j, m.Name); err != nil {
+				t.Err = fmt.Errorf("the bucket's CORS configuration cannot be read: %s", describeWith(err, r2.ReadPermission))
+				return
+			}
 		}
-		return
-	}
-	if spec.CORS != nil {
-		if in.Remote.CORS, err = r2.FetchCORS(ctx, e.Client, acc, j, m.Name); err != nil {
-			t.Err = fmt.Errorf("the bucket's CORS configuration cannot be read: %s", describeWith(err, r2.ReadPermission))
+		if spec.Lifecycle != nil {
+			if in.Remote.Lifecycle, err = r2.FetchLifecycle(ctx, e.Client, acc, j, m.Name); err != nil {
+				t.Err = fmt.Errorf("the bucket's lifecycle rules cannot be read: %s", describeWith(err, r2.ReadPermission))
+				return
+			}
+		}
+		if spec.CustomDomains != nil {
+			if in.Remote.CustomDomains, err = r2.FetchCustomDomains(ctx, e.Client, acc, j, m.Name); err != nil {
+				t.Err = fmt.Errorf("the bucket's custom domains cannot be read: %s", describeWith(err, r2.ReadPermission))
+				return
+			}
+		}
+		// r2.dev is read whether the manifest writes it or not: the warning
+		// about Access needs it.
+		enabled, managedErr = r2.FetchManagedDomain(ctx, e.Client, acc, j, m.Name)
+		if managedErr == nil {
+			in.Remote.ManagedDomain = &enabled
+		} else if spec.ManagedDomain != nil {
+			t.Err = fmt.Errorf("the bucket's r2.dev setting cannot be read: %s", describeWith(managedErr, r2.ReadPermission))
 			return
 		}
 	}
-	if spec.Lifecycle != nil {
-		if in.Remote.Lifecycle, err = r2.FetchLifecycle(ctx, e.Client, acc, j, m.Name); err != nil {
-			t.Err = fmt.Errorf("the bucket's lifecycle rules cannot be read: %s", describeWith(err, r2.ReadPermission))
-			return
-		}
+	has := map[string]bool{}
+	for _, d := range in.Remote.CustomDomains {
+		has[d.Domain] = true
 	}
-	// r2.dev is read whether the manifest writes it or not: the warning
-	// about Access needs it.
-	enabled, managedErr := r2.FetchManagedDomain(ctx, e.Client, acc, j, m.Name)
-	if managedErr == nil {
-		in.Remote.ManagedDomain = &enabled
-	} else if spec.ManagedDomain != nil {
-		t.Err = fmt.Errorf("the bucket's r2.dev setting cannot be read: %s", describeWith(managedErr, r2.ReadPermission))
-		return
+	in.DomainInfo = map[string]r2.DomainInfo{}
+	for _, d := range spec.CustomDomainList() {
+		if !has[d.Domain] {
+			info := wr.hostInfo(ctx, acc, d.Domain, set)
+			in.DomainInfo[d.Domain] = r2.DomainInfo{Zone: r2.Zone{ID: info.Zone.ID, Name: info.Zone.Name}, Err: info.Err, Collision: info.Collision}
+			continue
+		}
+		// A custom domain it has is still an error when a Zone manifest
+		// writes a record of the hostname (ADR-011).
+		for _, x := range in.Remote.CustomDomains {
+			if x.Domain == d.Domain {
+				if found := manifestRecords(set, x.ZoneName, d.Domain); len(found) > 0 {
+					t.Err = fmt.Errorf("custom domain %s is also written as %s; a hostname is a custom domain or a record, not both", d.Domain, strings.Join(found, " and "))
+					return
+				}
+			}
+		}
 	}
 	t.Bucket = r2.Build(in)
 	if len(t.Bucket.Errors) > 0 {
@@ -173,64 +200,69 @@ func (e *Engine) planBucket(ctx context.Context, t *Target, r *r2Reader) {
 		after = *t.Bucket.ManagedDomain
 	}
 	if after {
-		t.Warnings = append(t.Warnings, r.exposure(ctx, acc, j, m.Name)...)
+		t.Warnings = append(t.Warnings, e.exposure(ctx, res, t, wr)...)
 	}
 }
 
 // exposure warns when r2.dev reaches a bucket that an Access application
 // protects through one of its custom domains: the r2.dev address does not
-// pass Access (ADR-011). What cannot be read is reported as not checked,
-// never taken as unprotected.
-func (r *r2Reader) exposure(ctx context.Context, accountID, jurisdiction, name string) []string {
-	domains, err := r2.FetchCustomDomains(ctx, r.c, accountID, jurisdiction, name)
-	if err != nil {
-		return []string{fmt.Sprintf("r2.dev is enabled, and the bucket's custom domains cannot be read (%s), so whether Access protects one of them was not checked", describeWith(err, r2.ReadPermission))}
+// pass Access (ADR-011). The custom domains and the applications are taken
+// as they will be after apply: the ones the bucket has and the plan
+// attaches, and the remote applications with the manifests' domains. What
+// cannot be read is reported as not checked, never taken as unprotected.
+func (e *Engine) exposure(ctx context.Context, res *PlanResult, t *Target, wr *workerReader) []string {
+	p := t.Bucket
+	m := t.bucketDoc.Metadata
+	current := p.Before.CustomDomains
+	if !p.Create && t.bucketDoc.Spec.CustomDomains == nil {
+		var err error
+		if current, err = r2.FetchCustomDomains(ctx, e.Client, t.account.ID, m.BucketJurisdiction(), m.Name); err != nil {
+			return []string{fmt.Sprintf("r2.dev is enabled, and the bucket's custom domains cannot be read (%s), so whether Access protects one of them was not checked", describeWith(err, r2.ReadPermission))}
+		}
+	}
+	detached := map[string]bool{}
+	var domains []string
+	for _, d := range p.Domains {
+		switch d.Op {
+		case "-":
+			detached[d.Domain] = true
+		case "+":
+			domains = append(domains, d.Domain)
+		}
+	}
+	for _, d := range current {
+		if !detached[d.Domain] {
+			domains = append(domains, d.Domain)
+		}
 	}
 	if len(domains) == 0 {
 		return nil
 	}
-	apps, err := r.applications(ctx, accountID)
+	sort.Strings(domains)
+	ps, err := protections(ctx, res, t.account.ID, wr)
 	if err != nil {
 		return []string{fmt.Sprintf("r2.dev is enabled, and the account's Access applications cannot be read (%s), so whether Access protects the bucket's custom domains (%s) was not checked", describe(err), strings.Join(domains, ", "))}
 	}
 	var out []string
 	for _, d := range domains {
-		var names []string
-		for _, a := range apps {
-			for _, h := range access.Hostnames(a.Raw) {
-				if hostMatches(d, h) {
-					names = append(names, a.Name)
-					break
-				}
-			}
-		}
-		if len(names) > 0 {
-			sort.Strings(names)
+		if names := protectedBy(ps, d); len(names) > 0 {
 			out = append(out, fmt.Sprintf("r2.dev is enabled, and the custom domain %s is protected by the Access application %s; the r2.dev address reaches the bucket without passing Access", d, strings.Join(names, ", ")))
 		}
 	}
 	return out
 }
 
-// r2Reader reads buckets for plan, each name and jurisdiction once, and
-// each account's Access applications once.
+// r2Reader reads buckets for plan, each name and jurisdiction once.
 type r2Reader struct {
 	c       *cf.Client
 	mu      sync.Mutex
 	lookups map[string]*lookupEntry
-	apps    map[string]*appsEntry
 }
 
 type lookupEntry struct {
 	once   sync.Once
 	bucket *r2.Bucket
 	err    error
-}
-
-type appsEntry struct {
-	once sync.Once
-	list []access.Object
-	err  error
 }
 
 func (r *r2Reader) lookup(ctx context.Context, accountID, jurisdiction, name string) (*r2.Bucket, error) {
@@ -244,18 +276,6 @@ func (r *r2Reader) lookup(ctx context.Context, accountID, jurisdiction, name str
 	r.mu.Unlock()
 	e.once.Do(func() { e.bucket, e.err = r2.Lookup(ctx, r.c, accountID, jurisdiction, name) })
 	return e.bucket, e.err
-}
-
-func (r *r2Reader) applications(ctx context.Context, accountID string) ([]access.Object, error) {
-	r.mu.Lock()
-	e, ok := r.apps[accountID]
-	if !ok {
-		e = &appsEntry{}
-		r.apps[accountID] = e
-	}
-	r.mu.Unlock()
-	e.once.Do(func() { e.list, e.err = access.FetchApplications(ctx, r.c, accountID) })
-	return e.list, e.err
 }
 
 // establishAbsent checks that a bucket's name is absent from every

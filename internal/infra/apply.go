@@ -144,7 +144,7 @@ func (e *Engine) Apply(ctx context.Context, res *PlanResult) ([]ApplyResult, err
 			r = ApplyResult{Target: t, Ops: []Op{{Name: "update", Changes: c + u + d, Outcome: tunnel.Apply(ctx, e.Client, t.account.ID, t.Tunnel)}}}
 		} else if t.Bucket != nil {
 			r = ApplyResult{Target: t}
-			for _, s := range r2.Apply(ctx, e.Client, t.account.ID, t.Bucket) {
+			for _, s := range r2.Apply(ctx, e.Client, t.account.ID, t.Bucket, e.bucketHostCheck(t)) {
 				r.Ops = append(r.Ops, Op{Name: s.Name, Outcome: s.Outcome})
 			}
 		} else if t.Database != nil {
@@ -412,6 +412,45 @@ func (e *Engine) reportSteps(t *Target, r ApplyResult, took float64, created boo
 	p.ErrorReport(label, detail)
 }
 
+// bucketHostCheck reads again, just before a bucket's custom domains are
+// sent, the DNS records of the hostnames it attaches, which plan found
+// free of a record the attach would collide with (ADR-005).
+func (e *Engine) bucketHostCheck(t *Target) func(context.Context) error {
+	return func(ctx context.Context) error {
+		var hosts []hostInZone
+		for _, d := range t.Bucket.Domains {
+			if d.Op == "+" {
+				hosts = append(hosts, hostInZone{host: d.Domain, zoneID: d.Zone.ID, zoneName: d.Zone.Name})
+			}
+		}
+		return e.checkRecords(ctx, hosts)
+	}
+}
+
+type hostInZone struct{ host, zoneID, zoneName string }
+
+// checkRecords errs when a hostname has come to have a record a custom
+// domain's attach would collide with.
+func (e *Engine) checkRecords(ctx context.Context, hosts []hostInZone) error {
+	records := map[string][]dns.Record{}
+	for _, h := range hosts {
+		list, ok := records[h.zoneID]
+		if !ok {
+			var err error
+			if list, err = dns.Fetch(ctx, e.Client, h.zoneID); err != nil {
+				return fmt.Errorf("the DNS records of zone %s could not be read again before sending: %w", h.zoneName, err)
+			}
+			records[h.zoneID] = list
+		}
+		for _, r := range list {
+			if r.Name == h.host && collides(r.Type) {
+				return fmt.Errorf("custom domain %s: the hostname has %s %s record, made after plan; the custom domains were not sent; run plan again", h.host, article(r.Type), r.Type)
+			}
+		}
+	}
+	return nil
+}
+
 // hostCheck reads again, just before a Worker is written, the Access
 // applications when the Worker is exposed on workers.dev or preview URLs,
 // and the DNS records of the hostnames its custom domains are attached
@@ -424,25 +463,12 @@ func (e *Engine) hostCheck(t *Target) func(context.Context) error {
 				return err
 			}
 		}
-		records := map[string][]dns.Record{}
+		var hosts []hostInZone
 		for _, d := range t.Worker.Domains {
-			if d.Op != "+" {
-				continue
-			}
-			list, ok := records[d.Zone.ID]
-			if !ok {
-				var err error
-				if list, err = dns.Fetch(ctx, e.Client, d.Zone.ID); err != nil {
-					return fmt.Errorf("the DNS records of zone %s could not be read again before sending: %w", d.Zone.Name, err)
-				}
-				records[d.Zone.ID] = list
-			}
-			for _, r := range list {
-				if r.Name == d.Hostname && collides(r.Type) {
-					return fmt.Errorf("custom domain %s: the hostname has %s %s record, made after plan; nothing was sent; run plan again", d.Hostname, article(r.Type), r.Type)
-				}
+			if d.Op == "+" {
+				hosts = append(hosts, hostInZone{host: d.Hostname, zoneID: d.Zone.ID, zoneName: d.Zone.Name})
 			}
 		}
-		return nil
+		return e.checkRecords(ctx, hosts)
 	}
 }

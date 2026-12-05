@@ -1,6 +1,8 @@
 package manifest
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -51,5 +53,36 @@ func TestR2Validate(t *testing.T) {
 	}
 	if _, err := Load([]string{write(t, bucket("", "  cors: [{ allowed: { origins: ['*'], methods: [GET] }, exposeHeaders: [etag] }]\n"))}); err == nil {
 		t.Errorf("an unknown key loads")
+	}
+}
+
+// TestValidateR2CustomDomains checks the rules on a bucket's custom
+// domains, including that a hostname has one owner across buckets and
+// Workers.
+func TestValidateR2CustomDomains(t *testing.T) {
+	bucket := func(name, extra string) string {
+		return "apiVersion: cf-infra/v1alpha1\nkind: R2Bucket\nmetadata: { name: " + name + " }\n" + extra
+	}
+	for _, tc := range []struct{ doc, want string }{
+		{bucket("images", "spec:\n  custom_domains:\n    - domain: \"*.example.com\"\n"), "is not a hostname"},
+		{bucket("images", "spec:\n  custom_domains:\n    - domain: img.example.com\n      min_tls: \"1.4\"\n"), `min_tls is "1.4"`},
+		{bucket("images", "spec:\n  custom_domains:\n    - domain: img.example.com\n    - domain: img.example.com\n"), "is written twice"},
+		{bucket("images", "reconcile: { custom_domains: authoritative }\nspec: {}\n"), "spec.custom_domains is not written"},
+		{bucket("images", "reconcile: { custom_domains: all }\nspec: {}\n"), `reconcile.custom_domains is "all"`},
+		{bucket("images", "spec:\n  custom_domains:\n    - domain: img.example.com\n") + "---\n" + bucket("other", "spec:\n  custom_domains:\n    - domain: img.example.com\n"), "a hostname is a custom domain of one bucket"},
+		{bucket("images", "spec:\n  custom_domains:\n    - domain: img.example.com\n") + "---\napiVersion: cf-infra/v1alpha1\nkind: Worker\nmetadata: { name: app }\nspec:\n  custom_domains:\n    - hostname: img.example.com\n", "is also a Worker's custom domain"},
+	} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "r2.yaml"), []byte(tc.doc), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		set, err := Load([]string{dir})
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+		errs, _ := Validate(set)
+		if !strings.Contains(errs.Error(), tc.want) {
+			t.Errorf("errors %q, want %q", errs.Error(), tc.want)
+		}
 	}
 }

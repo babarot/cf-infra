@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/babarot/cf-infra/internal/cf"
 	"github.com/babarot/cf-infra/internal/manifest"
 	"github.com/babarot/cf-infra/internal/r2"
 	"github.com/babarot/cf-infra/internal/resolve"
@@ -68,6 +69,9 @@ func (im *Importer) bucketDoc(ctx context.Context, accountID, j, name, account s
 	if err != nil {
 		return "", nil, fmt.Errorf("its r2.dev setting cannot be read: %w", err)
 	}
+	// Custom domains that cannot be read are left out with a note: plan
+	// then neither compares nor changes them.
+	domains, domainsErr := r2.FetchCustomDomains(ctx, im.Client, accountID, j, name)
 
 	var notes []string
 	var spec strings.Builder
@@ -99,6 +103,30 @@ func (im *Importer) bucketDoc(ctx context.Context, accountID, j, name, account s
 	} else {
 		spec.WriteString("  lifecycle:")
 		writeLifecycle(&spec, rules)
+	}
+	if domainsErr != nil {
+		notes = append(notes, "custom_domains are not written: they cannot be read: "+cf.Describe(domainsErr))
+	} else if len(domains) > 0 {
+		var lines []string
+		for _, d := range domains {
+			msg := manifest.CheckHostname(d.Domain)
+			if msg == "" && d.MinTLS != "" && !slices.Contains(manifest.MinTLSVersions, d.MinTLS) {
+				msg = "custom domain " + d.Domain + " has min_tls " + d.MinTLS + ", which cf-infra does not know"
+			}
+			if msg != "" {
+				notes = append(notes, "custom_domains are not written: "+msg)
+				lines = nil
+				break
+			}
+			l := "    - domain: " + quote(d.Domain) + "\n      enabled: " + strconv.FormatBool(d.Enabled) + "\n"
+			if d.MinTLS != "" {
+				l += "      min_tls: " + quote(d.MinTLS) + "\n"
+			}
+			lines = append(lines, l)
+		}
+		if len(lines) > 0 {
+			spec.WriteString("  custom_domains:\n" + strings.Join(lines, ""))
+		}
 	}
 	meta := account
 	if j != r2.Default {

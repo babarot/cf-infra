@@ -340,10 +340,65 @@ func bucketBlock(t *Target) []string {
 				ui.Dim.Render(l.Old), ui.Dim.Render(ui.IconArrow), ui.Bold.Render(l.New)))
 		}
 	}
+	if len(b.Domains) > 0 {
+		lines = append(lines, ui.IndentItem+ui.Icon(ui.IconChange)+" "+ui.Bold.Render("custom_domains"))
+		for _, d := range b.Domains {
+			switch d.Op {
+			case "+":
+				lines = append(lines, ui.IndentSub+ui.Icon(ui.IconAdd)+" "+ui.Green.Render(d.Domain)+ui.Dim.Render("  zone "+d.Zone.Name+"  "+bucketDomainFields(d)))
+			case "~":
+				lines = append(lines, ui.IndentSub+ui.Icon(ui.IconChange)+" "+d.Domain)
+				if d.Enabled != nil {
+					lines = append(lines, fmt.Sprintf("%senabled  %s %s %s", ui.IndentSub2, ui.Dim.Render(fmt.Sprint(d.Old.Enabled)), ui.Dim.Render(ui.IconArrow), ui.Bold.Render(fmt.Sprint(*d.Enabled))))
+				}
+				if d.MinTLS != nil {
+					lines = append(lines, fmt.Sprintf("%smin_tls  %s %s %s", ui.IndentSub2, ui.Dim.Render(orNone(d.Old.MinTLS)), ui.Dim.Render(ui.IconArrow), ui.Bold.Render(*d.MinTLS)))
+				}
+				continue
+			default:
+				lines = append(lines, ui.IndentSub+ui.Icon(ui.IconRemove)+" "+ui.Red.Render(d.Domain)+ui.Dim.Render("  not in manifests; reconcile: authoritative"))
+			}
+			for _, x := range bucketDomainImplied(d) {
+				lines = append(lines, ui.IndentSub2+ui.Dim.Render(x))
+			}
+		}
+	}
 	for _, warn := range t.Warnings {
 		lines = append(lines, ui.IndentItem+ui.Yellow.Render(ui.IconWarning+" "+warn))
 	}
 	return lines
+}
+
+// bucketDomainFields shows what a custom domain is attached with.
+func bucketDomainFields(d r2.DomainChange) string {
+	s := fmt.Sprintf("enabled=%v", *d.Enabled)
+	if d.MinTLS != nil {
+		s += " min_tls=" + *d.MinTLS
+	}
+	return s
+}
+
+func orNone(s string) string {
+	if s == "" {
+		return "(none)"
+	}
+	return s
+}
+
+// bucketDomainImplied says what the API does on its own when a bucket's
+// custom domain is attached or detached: the read-only CNAME record and
+// the certificate.
+func bucketDomainImplied(d r2.DomainChange) []string {
+	if d.Op == "+" {
+		return []string{
+			"implied: + CNAME " + d.Domain + " public.r2.dev (proxied, read-only), made by the API",
+			"implied: + certificate for " + d.Domain + ", issued by the API",
+		}
+	}
+	return []string{
+		"implied: - CNAME " + d.Domain + " public.r2.dev (read-only), deleted by the API",
+		"implied: - certificate for " + d.Domain + ", removed by the API",
+	}
 }
 
 // databaseBlock renders a database's creation, with the values it is

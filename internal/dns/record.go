@@ -28,6 +28,8 @@ type Record struct {
 	// ReadOnly records were made by other systems (Workers, R2) and are
 	// not compared.
 	ReadOnly bool
+	// R2Bucket names the bucket whose custom domain made the record.
+	R2Bucket string
 }
 
 type recordJSON struct {
@@ -40,12 +42,13 @@ type recordJSON struct {
 	Comment  *string `json:"comment"`
 	Priority *int    `json:"priority"`
 	Meta     struct {
-		ReadOnly bool `json:"read_only"`
+		ReadOnly bool   `json:"read_only"`
+		R2Bucket string `json:"r2_bucket"`
 	} `json:"meta"`
 }
 
 func (j recordJSON) record() Record {
-	r := Record{ID: j.ID, Type: j.Type, Name: j.Name, Content: j.Content, TTL: j.TTL, Proxied: j.Proxied, ReadOnly: j.Meta.ReadOnly}
+	r := Record{ID: j.ID, Type: j.Type, Name: j.Name, Content: j.Content, TTL: j.TTL, Proxied: j.Proxied, ReadOnly: j.Meta.ReadOnly, R2Bucket: j.Meta.R2Bucket}
 	if j.Comment != nil {
 		r.Comment = *j.Comment
 	}

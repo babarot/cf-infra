@@ -13,7 +13,7 @@ In Terraform, what happens to an attribute the configuration leaves out depends 
 cf-infra has one rule for every kind. A field a manifest does not write is neither compared nor changed, and an object it does not write is not touched ([ADR-001](adr/001-cf-infra-keeps-no-state.md)). Two cases replace what is there, and the plan lists every entry they remove:
 
 - A value written whole is replaced by what the manifest lists: the records of one type and name, an application's list of policies, a Tunnel's ingress. Writing one of two A records for `www` deletes the other.
-- Types and names of DNS records a zone's manifest does not write are deleted only when it sets `reconcile: {records: authoritative}` ([ADR-003](adr/003-dns-records-are-owned-per-type-and-name.md)). A Worker's routes and custom domains follow the same rule with `reconcile: {routes: authoritative}` and `reconcile: {custom_domains: authoritative}`.
+- Types and names of DNS records a zone's manifest does not write are deleted only when it sets `reconcile: {records: authoritative}` ([ADR-003](adr/003-dns-records-are-owned-per-type-and-name.md)). A Worker's routes and custom domains, and a bucket's custom domains, follow the same rule with `reconcile: {routes: authoritative}` and `reconcile: {custom_domains: authoritative}`.
 
 Inside a Tunnel's ingress, rules are matched by hostname and path, and the fields cf-infra does not model (`originRequest`) are sent back as they were read, since the API replaces the configuration whole on `PUT`. Adding a route in YAML does not drop the origin settings made in the dashboard ([ADR-005](adr/005-the-api-is-used-through-raw-json-and-verified-writes.md)).
 
@@ -44,7 +44,7 @@ Manifests use the API's field names ([ADR-008](adr/008-manifest-names-follow-the
 
 cf-infra manages a narrow part of Cloudflare on purpose. Use Terraform if you need:
 
-- Anything outside DNS records, zone settings, self-hosted Access applications, reusable Access policies, Tunnel ingress, R2 buckets, D1 databases and Workers' existence, routes and custom domains: WAF and rulesets, Workers' code and what deploys with it (bindings, variables, cron triggers, workers.dev), Pages, Gateway, load balancers, redirects, R2 custom domains.
+- Anything outside DNS records, zone settings, self-hosted Access applications, reusable Access policies, Tunnel ingress, R2 buckets and their custom domains, D1 databases and Workers' existence, routes and custom domains: WAF and rulesets, Workers' code and what deploys with it (bindings, variables, cron triggers, workers.dev), Pages, Gateway, load balancers, redirects.
 - Deleting what disappears from the manifests. cf-infra creates Workers, R2 buckets and D1 databases but never deletes them, nor zones, Tunnels or Access objects ([ADR-001](adr/001-cf-infra-keeps-no-state.md), [ADR-011](adr/011-cf-infra-declares-what-exists.md)).
 - Creating Tunnels, zones or accounts. cf-infra configures the ones that exist.
 - One tool for Cloudflare and the rest of your infrastructure, with references between them.

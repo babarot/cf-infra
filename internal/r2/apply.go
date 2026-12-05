@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/babarot/cf-infra/internal/cf"
@@ -13,7 +15,8 @@ import (
 
 // Step is one write apply sent for a bucket and its outcome.
 type Step struct {
-	// Name is create, cors, lifecycle or managed_domain.
+	// Name is create, cors, lifecycle, managed_domain or a custom domain's
+	// DomainStep.
 	Name    string
 	Outcome write.Outcome
 }
@@ -28,14 +31,15 @@ func (p *Plan) Writes() int {
 			n++
 		}
 	}
-	return n
+	return n + len(p.Domains)
 }
 
 // Apply creates the bucket if the plan says so, then sends its CORS,
-// lifecycle rules and r2.dev setting, in that order. The first write that
-// does not succeed stops the bucket; the steps returned are the writes
-// sent.
-func Apply(ctx context.Context, c *cf.Client, accountID string, p *Plan) []Step {
+// lifecycle rules, r2.dev setting and custom domains, in that order. The
+// first write that does not succeed stops the bucket; the steps returned
+// are the writes sent. checkHosts reads again what plan read of the
+// hostnames of the custom domains it attaches.
+func Apply(ctx context.Context, c *cf.Client, accountID string, p *Plan, checkHosts func(context.Context) error) []Step {
 	var steps []Step
 	run := func(name string, f func() write.Outcome) bool {
 		out := f()
@@ -51,10 +55,135 @@ func Apply(ctx context.Context, c *cf.Client, accountID string, p *Plan) []Step 
 	if p.Lifecycle != nil && !run("lifecycle", func() write.Outcome { return applyLifecycle(ctx, c, accountID, p) }) {
 		return steps
 	}
-	if p.ManagedDomain != nil {
-		run("managed_domain", func() write.Outcome { return applyManaged(ctx, c, accountID, p) })
+	if p.ManagedDomain != nil && !run("managed_domain", func() write.Outcome { return applyManaged(ctx, c, accountID, p) }) {
+		return steps
+	}
+	if len(p.Domains) == 0 {
+		return steps
+	}
+	if out := recheckDomains(ctx, c, accountID, p, checkHosts); out.Result != write.Succeeded {
+		steps = append(steps, Step{Name: DomainStep(p.Domains[0].Domain), Outcome: out})
+		return steps
+	}
+	for _, d := range p.Domains {
+		if !run(DomainStep(d.Domain), func() write.Outcome { return applyDomain(ctx, c, accountID, p, d) }) {
+			return steps
+		}
 	}
 	return steps
+}
+
+// recheckDomains reads the bucket's custom domains again, and what plan
+// read of the hostnames it attaches, before the first of them is sent. The
+// certificate and ownership status is not compared: it moves on its own.
+func recheckDomains(ctx context.Context, c *cf.Client, accountID string, p *Plan, checkHosts func(context.Context) error) write.Outcome {
+	now, err := FetchCustomDomains(ctx, c, accountID, p.Jurisdiction, p.Name)
+	if err != nil {
+		return readFailed("custom domains", err)
+	}
+	if !sameDomains(now, p.Before.CustomDomains) {
+		return changed("custom domains")
+	}
+	if checkHosts != nil {
+		if err := checkHosts(ctx); err != nil {
+			return write.Outcome{Result: write.Failed, Err: err}
+		}
+	}
+	return write.Outcome{Result: write.Succeeded}
+}
+
+func sameDomains(a, b []CustomDomain) bool {
+	key := func(d CustomDomain) string { return fmt.Sprintf("%s\x00%v\x00%s", d.Domain, d.Enabled, d.MinTLS) }
+	ka := make([]string, 0, len(a))
+	for _, d := range a {
+		ka = append(ka, key(d))
+	}
+	kb := make([]string, 0, len(b))
+	for _, d := range b {
+		kb = append(kb, key(d))
+	}
+	slices.Sort(ka)
+	slices.Sort(kb)
+	return slices.Equal(ka, kb)
+}
+
+// applyDomain sends one custom domain. An attach is not sent again, since
+// a second one fails on the first (10052) and would hide that it was made.
+// Attaches and changes are checked against the response, which holds what
+// was sent; a detach is checked by reading the list back, since the API
+// answers a detach of a domain it does not have the same way.
+func applyDomain(ctx context.Context, c *cf.Client, accountID string, p *Plan, d DomainChange) write.Outcome {
+	path := customDomainsPath(accountID, p.Name)
+	switch d.Op {
+	case "-":
+		if _, err := c.Write(ctx, http.MethodDelete, path+"/"+url.PathEscape(d.Domain), nil, cf.Idempotent, options(p.Jurisdiction)...); err != nil {
+			return write.FromError(err)
+		}
+		now, err := FetchCustomDomains(ctx, c, accountID, p.Jurisdiction, p.Name)
+		if err != nil {
+			return notReadBack("custom domains", err)
+		}
+		if slices.ContainsFunc(now, func(x CustomDomain) bool { return x.Domain == d.Domain }) {
+			return write.Outcome{Result: write.Mismatched, Mismatches: []string{"the custom domain is still listed"}}
+		}
+		return write.Outcome{Result: write.Succeeded}
+	case "+":
+		body := map[string]any{"domain": d.Domain, "zoneId": d.Zone.ID, "enabled": *d.Enabled}
+		if d.MinTLS != nil {
+			body["minTLS"] = *d.MinTLS
+		}
+		raw, err := c.Write(ctx, http.MethodPost, path, body, cf.NonIdempotent, options(p.Jurisdiction)...)
+		if err != nil {
+			return write.FromError(err)
+		}
+		return checkDomain(raw, d)
+	}
+	body := map[string]any{}
+	if d.Enabled != nil {
+		body["enabled"] = *d.Enabled
+	}
+	if d.MinTLS != nil {
+		body["minTLS"] = *d.MinTLS
+	}
+	raw, err := c.Write(ctx, http.MethodPut, path+"/"+url.PathEscape(d.Domain), body, cf.Idempotent, options(p.Jurisdiction)...)
+	if err != nil {
+		return write.FromError(err)
+	}
+	return checkDomain(raw, d)
+}
+
+// checkDomain compares the response of an attach or a change with what
+// was sent: the API answers with the fields it was sent.
+func checkDomain(raw []byte, d DomainChange) write.Outcome {
+	var got struct {
+		Domain  string  `json:"domain"`
+		Enabled *bool   `json:"enabled"`
+		MinTLS  *string `json:"minTLS"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		return write.Outcome{Result: write.Mismatched, Err: fmt.Errorf("it was sent, but the response cannot be read: %w", err)}
+	}
+	var diff []string
+	if got.Domain != d.Domain {
+		diff = append(diff, fmt.Sprintf("domain came back as %q", got.Domain))
+	}
+	if d.Enabled != nil && (got.Enabled == nil || *got.Enabled != *d.Enabled) {
+		diff = append(diff, fmt.Sprintf("enabled came back as %s", showPtr(got.Enabled)))
+	}
+	if d.MinTLS != nil && (got.MinTLS == nil || *got.MinTLS != *d.MinTLS) {
+		diff = append(diff, fmt.Sprintf("minTLS came back as %s", showPtr(got.MinTLS)))
+	}
+	if len(diff) > 0 {
+		return write.Outcome{Result: write.Mismatched, Mismatches: diff}
+	}
+	return write.Outcome{Result: write.Succeeded}
+}
+
+func showPtr[T any](v *T) string {
+	if v == nil {
+		return "missing"
+	}
+	return fmt.Sprint(*v)
 }
 
 // create sends the creation, then reads the bucket back: it must be in the

@@ -131,10 +131,11 @@ type Reach struct {
 // rank orders kinds for plan and apply: protection before exposure
 // (ADR-006). A Worker's routes and custom domains expose hostnames, so a
 // Worker runs after the Access applications it depends on, like Tunnel
-// ingress. Buckets and databases depend on nothing and nothing depends on
-// them; r2.dev exposes a bucket on a path Access cannot protect, so
-// placing them after Access would protect nothing. They run after Workers
-// and before zones, buckets first.
+// ingress. A bucket's custom domains expose hostnames too, so a bucket
+// that writes them depends on the applications protecting them (r2.dev
+// cannot be protected by Access, and is only warned about). Databases
+// depend on nothing. Nothing depends on buckets or databases. They run
+// after Workers and before zones, buckets first.
 var rank = map[string]int{
 	manifest.KindAccessPolicy: 0, manifest.KindAccessApplication: 1, manifest.KindTunnel: 2,
 	manifest.KindWorker: 3, manifest.KindR2Bucket: 4, manifest.KindD1Database: 5, manifest.KindZone: 6,
@@ -329,7 +330,7 @@ func (e *Engine) Plan(ctx context.Context, paths []string) (*PlanResult, error) 
 	if len(set.Workers) > 0 || len(set.Applications) > 0 {
 		e.checkWorkersDev(ctx, res, wr)
 	}
-	if err := e.planR2(ctx, res, accounts); err != nil {
+	if err := e.planR2(ctx, res, accounts, set, wr); err != nil {
 		return nil, err
 	}
 	if err := e.planD1(ctx, res, accounts); err != nil {

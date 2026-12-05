@@ -2,7 +2,9 @@ package manifest
 
 // KindR2Bucket is an R2 bucket (ADR-011). A bucket is named by its
 // jurisdiction and metadata.name: the same name can exist in several
-// jurisdictions. cf-infra creates buckets and never deletes them.
+// jurisdictions. cf-infra creates buckets and never deletes them. A
+// bucket's custom domains are owned per domain, and an authoritative
+// collection detaches the ones not written (ADR-011).
 const KindR2Bucket = "R2Bucket"
 
 // R2 jurisdictions a manifest can write. A bucket whose manifest does not
@@ -21,7 +23,23 @@ type R2Bucket struct {
 	APIVersion string           `yaml:"apiVersion"`
 	Kind       string           `yaml:"kind"`
 	Metadata   R2BucketMetadata `yaml:"metadata"`
+	Reconcile  *R2Reconcile     `yaml:"reconcile"`
 	Spec       R2BucketSpec     `yaml:"spec"`
+}
+
+// R2Reconcile says what plan does with the custom domains a manifest does
+// not write: additive (the default) leaves them, authoritative deletes
+// them, as a zone's records can be (ADR-003, ADR-011).
+type R2Reconcile struct {
+	CustomDomains string `yaml:"custom_domains"`
+}
+
+// CustomDomainsMode returns how the bucket's custom domains are reconciled.
+func (b *R2Bucket) CustomDomainsMode() string {
+	if b.Reconcile == nil || b.Reconcile.CustomDomains == "" {
+		return Additive
+	}
+	return b.Reconcile.CustomDomains
 }
 
 // R2BucketMetadata names a bucket: its name and jurisdiction, and
@@ -54,6 +72,29 @@ type R2BucketSpec struct {
 	ManagedDomain *R2ManagedDomain `yaml:"managed_domain"`
 	CORS          *[]CORSRule      `yaml:"cors"`
 	Lifecycle     *[]LifecycleRule `yaml:"lifecycle"`
+	// CustomDomains are owned per domain: the ones written are attached or
+	// changed, the others left alone unless reconcile says authoritative.
+	CustomDomains *[]R2CustomDomain `yaml:"custom_domains"`
+}
+
+// R2CustomDomain is a custom domain of a bucket. Enabled and MinTLS are
+// compared only when written; a new one is attached enabled unless the
+// manifest says otherwise.
+type R2CustomDomain struct {
+	Domain  string  `yaml:"domain"`
+	Enabled *bool   `yaml:"enabled"`
+	MinTLS  *string `yaml:"min_tls"`
+}
+
+// MinTLSVersions are the values min_tls takes.
+var MinTLSVersions = []string{"1.0", "1.1", "1.2", "1.3"}
+
+// CustomDomainList returns the written custom domains, or none.
+func (s R2BucketSpec) CustomDomainList() []R2CustomDomain {
+	if s.CustomDomains == nil {
+		return nil
+	}
+	return *s.CustomDomains
 }
 
 // R2ManagedDomain is the bucket's r2.dev address.

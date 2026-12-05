@@ -73,8 +73,8 @@ type Summary struct {
 
 // ChangeEntry is one planned change: the records of one type and name, a
 // zone setting, an Access policy or application, a Tunnel's ingress, a
-// write to an R2 bucket or D1 database, or a Worker's creation, route or
-// custom domain.
+// write to an R2 bucket or D1 database, a bucket's custom domain, or a
+// Worker's creation, route or custom domain.
 // Before and After are the values the plan shows, not API payloads.
 type ChangeEntry struct {
 	// Target is the manifest target, such as "Zone example.com".
@@ -82,8 +82,8 @@ type ChangeEntry struct {
 	// Account is the Cloudflare account the target is in.
 	Account string `json:"account,omitempty"`
 	// Resource is dns_records, zone_setting, access_policy,
-	// access_application, tunnel_ingress, r2_bucket, d1_database, worker,
-	// worker_route or worker_custom_domain.
+	// access_application, tunnel_ingress, r2_bucket, r2_custom_domain,
+	// d1_database, worker, worker_route or worker_custom_domain.
 	Resource string   `json:"resource"`
 	Action   string   `json:"action"`
 	Name     string   `json:"name"`
@@ -250,8 +250,8 @@ func (e *Engine) ApplyDocument(r *PlanResult, results []ApplyResult) Document {
 }
 
 // opName is the write that carries a change: a zone setting is written on
-// its own, the records of a zone in one batch, a bucket's creation and each
-// of its collections and r2.dev in one request each, a database's creation
+// its own, the records of a zone in one batch, a bucket's creation, each
+// of its collections, r2.dev and each custom domain in one request each, a database's creation
 // and its read replication in one request each, and an Access object or a
 // Tunnel's ingress in one request.
 func opName(c ChangeEntry) string {
@@ -279,6 +279,8 @@ func opName(c ChangeEntry) string {
 		return worker.RouteStep(c.Name)
 	case "worker_custom_domain":
 		return worker.DomainStep(c.Name)
+	case "r2_custom_domain":
+		return r2.DomainStep(c.Name)
 	}
 	return ""
 }
@@ -463,7 +465,8 @@ func targetAccount(t *Target) string {
 
 // bucketEntries converts a bucket's plan: the creation, with the values it
 // is created with, then one change per write (r2.dev, CORS, lifecycle),
-// each collection with a detail per rule.
+// each collection with a detail per rule, then one change per custom
+// domain.
 func bucketEntries(label string, p *r2.Plan) []ChangeEntry {
 	var out []ChangeEntry
 	var create *ChangeEntry
@@ -489,6 +492,35 @@ func bucketEntries(label string, p *r2.Plan) []ChangeEntry {
 		}
 		for _, r := range l.Rules {
 			c.Details = append(c.Details, ruleDetail(r))
+		}
+		out = append(out, c)
+	}
+	for _, d := range p.Domains {
+		c := ChangeEntry{Target: label, Resource: "r2_custom_domain", Name: d.Domain}
+		record := "CNAME " + d.Domain + " public.r2.dev"
+		switch d.Op {
+		case "+":
+			c.Action = "create"
+			c.Details = []Detail{{Field: "zone", Action: "create", After: d.Zone.Name}, {Field: "enabled", Action: "create", After: *d.Enabled}}
+			if d.MinTLS != nil {
+				c.Details = append(c.Details, Detail{Field: "min_tls", Action: "create", After: *d.MinTLS})
+			}
+			c.Details = append(c.Details, Detail{Field: "dns_record", Action: "implied", After: record}, Detail{Field: "certificate", Action: "implied", After: d.Domain})
+		case "~":
+			c.Action = "update"
+			if d.Enabled != nil {
+				c.Details = append(c.Details, Detail{Field: "enabled", Action: "update", Before: d.Old.Enabled, After: *d.Enabled})
+			}
+			if d.MinTLS != nil {
+				dt := Detail{Field: "min_tls", Action: "update", After: *d.MinTLS}
+				if d.Old.MinTLS != "" {
+					dt.Before = d.Old.MinTLS
+				}
+				c.Details = append(c.Details, dt)
+			}
+		default:
+			c.Action = "delete"
+			c.Details = []Detail{{Field: "dns_record", Action: "implied", Before: record}, {Field: "certificate", Action: "implied", Before: d.Domain}}
 		}
 		out = append(out, c)
 	}

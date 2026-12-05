@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,7 +26,14 @@ import (
 //   - PUT replaces the lifecycle rules whole, sorts them by id, returns a
 //     date with milliseconds (.000Z), and rejects a rule without
 //     conditions (10040);
-//   - r2.dev is switched with {"enabled": bool}.
+//   - r2.dev is switched with {"enabled": bool};
+//   - a custom domain is attached with POST domains/custom, which adds a
+//     read-only, proxied CNAME to public.r2.dev with meta.r2_bucket, and
+//     answers with the fields sent; a hostname that is a custom domain
+//     already is refused (409, 10052), and one with an A, AAAA or CNAME
+//     record (409, 10056); PUT domains/custom/{domain} changes the fields
+//     sent; DELETE removes the domain and its record, and answers 200 even
+//     for a domain the bucket does not have.
 
 // R2Bucket is a bucket in the fake, in the API's JSON shapes.
 type R2Bucket struct {
@@ -36,17 +44,56 @@ type R2Bucket struct {
 	CORS          []any
 	Lifecycle     []any
 	ManagedDomain bool
-	// CustomDomains are hostnames attached to the bucket.
-	CustomDomains []string
+	// CustomDomains are the custom domains attached to the bucket.
+	CustomDomains []R2CustomDomain
 	id            string
 	created       string
+}
+
+// R2CustomDomain is a bucket's custom domain. MinTLS is empty when none
+// was set.
+type R2CustomDomain struct {
+	Domain   string
+	Enabled  bool
+	MinTLS   string
+	ZoneID   string
+	recordID string
+}
+
+// AddR2CustomDomain attaches a custom domain to a bucket as the API does,
+// with its read-only CNAME in the zone.
+func (f *Fake) AddR2CustomDomain(accountID, key string, z *Zone, domain string, enabled bool, minTLS string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	b := f.r2Buckets(accountID)[key]
+	f.attachR2(b, z, domain, enabled, minTLS)
+}
+
+func (f *Fake) attachR2(b *R2Bucket, z *Zone, domain string, enabled bool, minTLS string) {
+	recID := f.id("rec")
+	z.Records = append(z.Records, Record{ID: recID, Type: "CNAME", Name: domain, Content: "public.r2.dev", TTL: 1, Proxied: true, Meta: Meta{ReadOnly: true, R2Bucket: b.Name}})
+	b.CustomDomains = append(b.CustomDomains, R2CustomDomain{Domain: domain, Enabled: enabled, MinTLS: minTLS, ZoneID: z.ID, recordID: recID})
+}
+
+// r2DomainInUse reports whether a hostname is a custom domain of any bucket.
+func (f *Fake) r2DomainInUse(domain string) bool {
+	for _, buckets := range f.r2 {
+		for _, b := range buckets {
+			for _, d := range b.CustomDomains {
+				if d.Domain == domain {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func (b *R2Bucket) copy() R2Bucket {
 	c := *b
 	c.CORS = copyList(b.CORS)
 	c.Lifecycle = copyList(b.Lifecycle)
-	c.CustomDomains = append([]string(nil), b.CustomDomains...)
+	c.CustomDomains = append([]R2CustomDomain(nil), b.CustomDomains...)
 	return c
 }
 
@@ -265,10 +312,98 @@ func (f *Fake) serveR2(w http.ResponseWriter, r *http.Request, parts []string) b
 	case sub == "domains/custom" && r.Method == http.MethodGet:
 		domains := []any{}
 		for _, d := range b.CustomDomains {
-			domains = append(domains, map[string]any{"domain": d, "enabled": true, "minTLS": "1.0",
-				"status": map[string]any{"ownership": "active", "ssl": "active"}, "zoneId": "zone", "zoneName": "zone"})
+			m := map[string]any{"domain": d.Domain, "enabled": d.Enabled,
+				"status": map[string]any{"ownership": "pending", "ssl": "pending"}, "zoneId": d.ZoneID}
+			if z := f.zone(d.ZoneID); z != nil {
+				m["zoneName"] = z.Name
+			}
+			if d.MinTLS != "" {
+				m["minTLS"] = d.MinTLS
+			}
+			domains = append(domains, m)
 		}
 		ok200(w, map[string]any{"domains": domains})
+	case sub == "domains/custom" && r.Method == http.MethodPost:
+		body, ok := f.readR2Body(w, r)
+		if !ok {
+			return true
+		}
+		domain, _ := body["domain"].(string)
+		zoneID, _ := body["zoneId"].(string)
+		enabled, isBool := body["enabled"].(bool)
+		minTLS, _ := body["minTLS"].(string)
+		z := f.zone(zoneID)
+		if domain == "" || z == nil || !isBool {
+			f.unknown = append(f.unknown, r.Method+" "+r.URL.Path)
+			fail(w, http.StatusBadRequest, 10040, "The JSON you provided was not well formed.")
+			return true
+		}
+		if f.r2DomainInUse(domain) {
+			fail(w, http.StatusConflict, 10052, "Domain already in use.")
+			return true
+		}
+		for _, rec := range z.Records {
+			if rec.Name == domain && (rec.Type == "A" || rec.Type == "AAAA" || rec.Type == "CNAME") {
+				fail(w, http.StatusConflict, 10056, "DNS record for this domain already exists on zone.")
+				return true
+			}
+		}
+		if f.r2Hook(w, r) {
+			return true
+		}
+		f.attachR2(b, z, domain, enabled, minTLS)
+		if f.afterHook(w) {
+			return true
+		}
+		resp := map[string]any{"domain": domain, "enabled": enabled, "zoneId": zoneID}
+		if minTLS != "" {
+			resp["minTLS"] = minTLS
+		}
+		ok200(w, resp)
+	case strings.HasPrefix(sub, "domains/custom/") && r.Method == http.MethodPut:
+		domain := strings.TrimPrefix(sub, "domains/custom/")
+		i := slices.IndexFunc(b.CustomDomains, func(d R2CustomDomain) bool { return d.Domain == domain })
+		if i < 0 {
+			f.unknown = append(f.unknown, r.Method+" "+r.URL.Path)
+			fail(w, http.StatusNotFound, 10007, "not found")
+			return true
+		}
+		body, ok := f.readR2Body(w, r)
+		if !ok {
+			return true
+		}
+		if f.r2Hook(w, r) {
+			return true
+		}
+		resp := map[string]any{"domain": domain}
+		if v, isBool := body["enabled"].(bool); isBool {
+			b.CustomDomains[i].Enabled = v
+			resp["enabled"] = v
+		}
+		if v, isString := body["minTLS"].(string); isString {
+			b.CustomDomains[i].MinTLS = v
+			resp["minTLS"] = v
+		}
+		if f.afterHook(w) {
+			return true
+		}
+		ok200(w, resp)
+	case strings.HasPrefix(sub, "domains/custom/") && r.Method == http.MethodDelete:
+		domain := strings.TrimPrefix(sub, "domains/custom/")
+		if f.r2Hook(w, r) {
+			return true
+		}
+		if i := slices.IndexFunc(b.CustomDomains, func(d R2CustomDomain) bool { return d.Domain == domain }); i >= 0 {
+			d := b.CustomDomains[i]
+			b.CustomDomains = append(b.CustomDomains[:i], b.CustomDomains[i+1:]...)
+			if z := f.zone(d.ZoneID); z != nil {
+				z.Records = slices.DeleteFunc(z.Records, func(rec Record) bool { return rec.ID == d.recordID })
+			}
+		}
+		if f.afterHook(w) {
+			return true
+		}
+		ok200(w, map[string]any{"domain": domain})
 	default:
 		// Buckets are never deleted by cf-infra, so DELETE is unknown here.
 		f.unknown = append(f.unknown, r.Method+" "+r.URL.Path)

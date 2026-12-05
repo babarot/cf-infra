@@ -297,8 +297,8 @@ func (wr *workerReader) routeInfo(ctx context.Context, accountID, pattern string
 	return info
 }
 
-// hostInfo finds the zone of a hostname the Worker would attach, and the
-// records it would collide with: an A, AAAA or CNAME, read-only ones
+// hostInfo finds the zone of a hostname a Worker or a bucket would attach
+// as a custom domain, and the records it would collide with: an A, AAAA or CNAME, read-only ones
 // included, since one of those belongs to another custom domain (of a
 // bucket, which the Workers list does not show), and the API attaches
 // next to an AAAA without refusing (as measured). A Zone manifest that
@@ -321,9 +321,12 @@ func (wr *workerReader) hostInfo(ctx context.Context, accountID, hostname string
 		if r.Name != hostname || !collides(r.Type) {
 			continue
 		}
-		if r.ReadOnly {
+		switch {
+		case r.R2Bucket != "":
+			found = append(found, "the custom domain of R2 bucket "+r.R2Bucket)
+		case r.ReadOnly:
 			found = append(found, "a read-only "+r.Type+" record (made for another custom domain)")
-		} else {
+		default:
 			found = append(found, article(r.Type)+" "+r.Type+" record")
 		}
 	}

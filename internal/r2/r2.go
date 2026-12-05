@@ -1,6 +1,6 @@
 // Package r2 plans and applies R2 buckets: their existence, the location
-// and jurisdiction they are created with, CORS, lifecycle rules and r2.dev
-// access (ADR-011).
+// and jurisdiction they are created with, CORS, lifecycle rules, r2.dev
+// access and custom domains (ADR-011).
 //
 // A bucket is named by its jurisdiction and name, and every call for a
 // bucket outside the default jurisdiction carries the jurisdiction in a
@@ -8,10 +8,14 @@
 // manifest that writes them declares them whole (ADR-001). Just before each
 // write, what it replaces is read again and compared with what plan read;
 // after it, the result is read back and compared with the prediction
-// (ADR-005). Buckets are never deleted.
+// (ADR-005). Buckets are never deleted. Custom domains are owned per
+// domain; attaching one makes the API add a read-only CNAME of the
+// hostname to public.r2.dev, and detaching it removes the record.
 //
 // plan reads with the Workers R2 Storage Read permission; apply writes with
-// Workers R2 Storage Write.
+// Workers R2 Storage Write. Attaching a custom domain also needs Zone Read
+// and DNS Read, for the zone and the hostname's records; neither needs DNS
+// Write.
 package r2
 
 import (
@@ -45,6 +49,11 @@ const (
 	codeAccessDenied = 10003
 	// codeNoCORS: the bucket has no CORS configuration.
 	codeNoCORS = 10059
+	// CodeDomainInUse: the hostname is a custom domain already, of this
+	// bucket or another.
+	CodeDomainInUse = 10052
+	// CodeDomainHasRecord: the hostname has an A, AAAA or CNAME record.
+	CodeDomainHasRecord = 10056
 )
 
 // Permissions are the token permissions R2 needs, for error messages.
@@ -171,27 +180,40 @@ func managedEnabled(raw json.RawMessage) (bool, error) {
 	return *r.Enabled, nil
 }
 
-// FetchCustomDomains reads the hostnames of a bucket's custom domains.
-// cf-infra does not manage them; it reads them to warn when r2.dev
-// reaches a bucket that Access protects through one (ADR-011).
-func FetchCustomDomains(ctx context.Context, c *cf.Client, accountID, jurisdiction, name string) ([]string, error) {
-	raw, err := c.Get(ctx, bucketPath(accountID, name)+"/domains/custom", options(jurisdiction)...)
+// CustomDomain is a custom domain of a bucket as the API lists it.
+// MinTLS is empty when none was set, which the API then leaves out.
+type CustomDomain struct {
+	Domain   string `json:"domain"`
+	Enabled  bool   `json:"enabled"`
+	MinTLS   string `json:"minTLS"`
+	ZoneID   string `json:"zoneId"`
+	ZoneName string `json:"zoneName"`
+}
+
+// FetchCustomDomains reads a bucket's custom domains. The list also holds
+// each one's certificate and ownership status, which is not kept: it moves
+// on its own after an attach, and is not compared.
+func FetchCustomDomains(ctx context.Context, c *cf.Client, accountID, jurisdiction, name string) ([]CustomDomain, error) {
+	raw, err := c.Get(ctx, customDomainsPath(accountID, name), options(jurisdiction)...)
 	if err != nil {
 		return nil, err
 	}
 	var r struct {
-		Domains []struct {
-			Domain string `json:"domain"`
-		} `json:"domains"`
+		Domains []CustomDomain `json:"domains"`
 	}
 	if err := json.Unmarshal(raw, &r); err != nil {
 		return nil, fmt.Errorf("the custom domains cannot be read: %w", err)
 	}
-	out := make([]string, 0, len(r.Domains))
+	out := make([]CustomDomain, 0, len(r.Domains))
 	for _, d := range r.Domains {
-		if d.Domain != "" {
-			out = append(out, d.Domain)
+		if d.Domain == "" {
+			return nil, fmt.Errorf("a custom domain of the list has no domain")
 		}
+		out = append(out, d)
 	}
 	return out, nil
+}
+
+func customDomainsPath(accountID, name string) string {
+	return bucketPath(accountID, name) + "/domains/custom"
 }

@@ -80,6 +80,62 @@ func validateR2(set *Set) Errors {
 				}
 			}
 		}
+		switch b.CustomDomainsMode() {
+		case Additive:
+		case Authoritative:
+			if s.CustomDomains == nil {
+				fail(b.Source, "reconcile.custom_domains is authoritative but spec.custom_domains is not written; write custom_domains: [] to delete every one the bucket has")
+			}
+		default:
+			fail(b.Source, "reconcile.custom_domains is %q, want %s or %s", b.CustomDomainsMode(), Additive, Authoritative)
+		}
+		inDoc := map[string]bool{}
+		for _, d := range s.CustomDomainList() {
+			if msg := CheckHostname(d.Domain); msg != "" {
+				fail(b.Source, "%s", msg)
+				continue
+			}
+			if inDoc[d.Domain] {
+				fail(b.Source, "custom domain %s is written twice", d.Domain)
+				continue
+			}
+			inDoc[d.Domain] = true
+			if d.MinTLS != nil && !slices.Contains(MinTLSVersions, *d.MinTLS) {
+				fail(b.Source, "custom domain %s: min_tls is %q, want one of %s", d.Domain, *d.MinTLS, strings.Join(MinTLSVersions, ", "))
+			}
+		}
+	}
+	return errs
+}
+
+// validateHostOwners checks that a hostname is the custom domain of one
+// bucket or one Worker: two documents that write it would move it back and
+// forth, and the API refuses the second.
+func validateHostOwners(set *Set) Errors {
+	var errs Errors
+	owner := map[string]Source{}
+	for _, d := range set.Workers {
+		for _, c := range d.Spec.CustomDomainList() {
+			if _, ok := owner[c.Hostname]; !ok {
+				owner[c.Hostname] = d.Source
+			}
+		}
+	}
+	buckets := map[string]Source{}
+	for _, b := range set.Buckets {
+		for _, d := range b.Spec.CustomDomainList() {
+			if d.Domain == "" {
+				continue
+			}
+			if prev, ok := buckets[d.Domain]; ok {
+				errs = append(errs, &Error{Source: b.Source, Message: fmt.Sprintf("custom domain %s is also written at %s; a hostname is a custom domain of one bucket", d.Domain, prev)})
+				continue
+			}
+			buckets[d.Domain] = b.Source
+			if prev, ok := owner[d.Domain]; ok {
+				errs = append(errs, &Error{Source: b.Source, Message: fmt.Sprintf("custom domain %s is also a Worker's custom domain at %s; a hostname is a custom domain of one bucket or Worker", d.Domain, prev)})
+			}
+		}
 	}
 	return errs
 }

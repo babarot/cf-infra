@@ -278,10 +278,10 @@ func reach(p *Target, st *accountState, targets []*Target) []Reach {
 	return out
 }
 
-// linkZones draws the edges of ADR-006 that end at Tunnels, Workers and
-// zones: a Tunnel depends on the applications whose domain its ingress
-// routes, a Worker on those whose domain its routes or custom domains
-// name, and a zone on the applications whose domain is in it and on the
+// linkZones draws the edges of ADR-006 that end at Tunnels, Workers,
+// buckets and zones: a Tunnel depends on the applications whose domain its
+// ingress routes, a Worker on those whose domain its routes or custom
+// domains name, a bucket on those whose domain its custom domains name, and a zone on the applications whose domain is in it and on the
 // Tunnels that route a hostname in it or that its records name. A route or
 // a record must not expose a hostname before its application exists.
 func linkZones(res *PlanResult) {
@@ -305,13 +305,21 @@ func linkZones(res *PlanResult) {
 		}
 	}
 	// A Worker depends on the applications whose domain matches a route or
-	// custom domain it writes, so that it adds none before the
+	// custom domain it writes, and a bucket on those whose domain matches a
+	// custom domain it writes, so that neither adds one before the
 	// application protecting it exists.
 	for _, w := range res.Targets {
-		if w.workerDoc == nil {
+		var hosts []string
+		switch {
+		case w.workerDoc != nil:
+			hosts = workerHosts(w)
+		case w.bucketDoc != nil && w.bucketDoc.Spec.CustomDomains != nil:
+			for _, d := range w.bucketDoc.Spec.CustomDomainList() {
+				hosts = append(hosts, d.Domain)
+			}
+		default:
 			continue
 		}
-		hosts := workerHosts(w)
 		for _, a := range res.Targets {
 			if a.app == nil || (a.account.ID != "" && w.account.ID != "" && a.account.ID != w.account.ID) {
 				continue

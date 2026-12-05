@@ -121,7 +121,8 @@ type Setting struct {
 
 // Meta is a record's meta.
 type Meta struct {
-	ReadOnly bool `json:"read_only,omitempty"`
+	ReadOnly bool   `json:"read_only,omitempty"`
+	R2Bucket string `json:"r2_bucket,omitempty"`
 }
 
 // Tunnel is a Tunnel.
