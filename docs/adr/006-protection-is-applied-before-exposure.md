@@ -10,7 +10,7 @@ One `apply` can create an Access application for a new hostname, add the hostnam
 
 ## Decision
 
-- `apply` runs targets in this order, and `plan` lists them in it: Access policies, Access applications, Tunnel ingress, zones. Inside a zone, settings are sent before DNS records. Creating a zone runs before all of them, and Worker routes and custom domains run after the Access applications ([ADR-011](011-cf-infra-declares-what-exists.md)).
+- `apply` runs targets in this order, and `plan` lists them in it: Access policies, Access applications, Tunnel ingress, R2 buckets, zones. R2 buckets depend on nothing and nothing depends on them; an r2.dev address cannot be protected by Access, so running them later would protect nothing. Inside a zone, settings are sent before DNS records. Creating a zone runs before all of them, and Worker routes and custom domains run after the Access applications ([ADR-011](011-cf-infra-declares-what-exists.md)).
 - Dependencies between targets are explicit: a policy to the applications that use it; an application to the zone its domain belongs to and to the Tunnels whose ingress names its domain; a Tunnel to the zones that refer to it or whose hostnames its ingress names.
 - A target runs only if every target it depends on succeeded. Failed, unknown, applied with a different result, or partly applied all stop it. A target left out at plan stops its dependents at plan.
 - Results are reported per operation, and a target whose operations were only partly applied says which were.
