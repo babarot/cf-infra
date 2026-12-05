@@ -1,6 +1,7 @@
 package infra
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
@@ -8,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/babarot/cf-infra/internal/cffake"
+	"github.com/babarot/cf-infra/internal/write"
 )
 
 func (w *world) workerManifest(body string) {
@@ -395,5 +397,44 @@ func TestAccessKeepsFoundExposure(t *testing.T) {
 	w.planFails("but Worker a (workers.dev enabled) answers for it")
 	if !hit {
 		t.Error("Worker b was not read")
+	}
+}
+
+// TestWorkerDeleteReadBack checks that a deleted route and custom domain
+// are read back: a delete whose result cannot be read is reported as
+// applied, but not as sent, and stops the Worker.
+func TestWorkerDeleteReadBack(t *testing.T) {
+	for _, tc := range []struct{ name, kind, read, want string }{
+		{"route", "routes", "workers/routes", "the routes could not be read back"},
+		{"custom domain", "custom_domains", "workers/domains", "the custom domains could not be read back"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			fake := w.fake()
+			z := w.fakeZone()
+			fake.AddWorker(account, "app", true, false, false)
+			fake.AddRoute(z, "old.example.com/*", "app")
+			fake.AddCustomDomain(account, z, "old-api.example.com", "app")
+			w.workerManifest(workerDoc("reconcile: { "+tc.kind+": authoritative }\n", "  routes: []\n  custom_domains: []\n"))
+			res := w.plan()
+			deleted := false
+			fake.WorkerHook = func(method, path string) (int, int, bool) {
+				if method == "DELETE" && strings.Contains(path, tc.read) {
+					deleted = true
+				}
+				return 0, 0, false
+			}
+			fake.WorkerReadHook = func(path string) (int, int) {
+				if deleted && strings.Contains(path, tc.read) {
+					return 500, 1000
+				}
+				return 0, 0
+			}
+			results, err := w.engine().Apply(context.Background(), res)
+			if err == nil || !deleted || stoppedWith(results[0]) != write.Mismatched {
+				t.Fatalf("want the delete read back and reported: %v\n%s", err, w.out.String())
+			}
+			w.mustContain(tc.want)
+		})
 	}
 }

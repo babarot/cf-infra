@@ -170,6 +170,15 @@ func applyRoute(ctx context.Context, c *cf.Client, script string, r RouteChange)
 		if _, err := c.Write(ctx, http.MethodDelete, zoneRoutesPath(r.Zone.ID)+"/"+url.PathEscape(r.ID), nil, cf.Idempotent); err != nil {
 			return write.FromError(err)
 		}
+		// The response says nothing of the route: the zone's routes are
+		// read back (ADR-005).
+		now, err := ZoneRoutes(ctx, c, r.Zone.ID)
+		if err != nil {
+			return notReadBack("routes", err)
+		}
+		if slices.ContainsFunc(now, func(x Route) bool { return x.ID == r.ID }) {
+			return write.Outcome{Result: write.Mismatched, Mismatches: []string{"the route is still listed"}}
+		}
 		return write.Outcome{Result: write.Succeeded}
 	}
 	// A creation is not sent again: a second one would fail on the route
@@ -218,10 +227,25 @@ func applyRoute(ctx context.Context, c *cf.Client, script string, r RouteChange)
 	return write.Outcome{Result: write.Succeeded}
 }
 
+// notReadBack is the outcome of a write that was sent but whose result
+// could not be read.
+func notReadBack(what string, err error) write.Outcome {
+	return write.Outcome{Result: write.Mismatched, Err: fmt.Errorf("it was sent, but the %s could not be read back: %w", what, err)}
+}
+
 func applyDomain(ctx context.Context, c *cf.Client, accountID, service string, d DomainChange) write.Outcome {
 	if d.Op == "-" {
 		if _, err := c.Write(ctx, http.MethodDelete, domainsPath(accountID)+"/"+url.PathEscape(d.ID), nil, cf.Idempotent); err != nil {
 			return write.FromError(err)
+		}
+		// The response has no body (204): the account's custom domains
+		// are read back (ADR-005).
+		now, err := Domains(ctx, c, accountID)
+		if err != nil {
+			return notReadBack("custom domains", err)
+		}
+		if slices.ContainsFunc(now, func(x Domain) bool { return x.ID == d.ID }) {
+			return write.Outcome{Result: write.Mismatched, Mismatches: []string{"the custom domain is still listed"}}
 		}
 		return write.Outcome{Result: write.Succeeded}
 	}
