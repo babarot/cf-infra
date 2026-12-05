@@ -45,7 +45,7 @@ Manifests use the API's field names ([ADR-008](adr/008-manifest-names-follow-the
 cf-infra manages a narrow part of Cloudflare on purpose. Use Terraform if you need:
 
 - Anything outside DNS records, zone settings, self-hosted Access applications, reusable Access policies, Tunnel ingress, R2 buckets and D1 databases: WAF and rulesets, Workers, Pages, Gateway, load balancers, redirects, R2 custom domains.
-- Deleting what disappears from the manifests. cf-infra creates R2 buckets and D1 databases but never deletes anything ([ADR-011](adr/011-cf-infra-declares-what-exists.md)).
+- Deleting what disappears from the manifests. cf-infra creates R2 buckets and D1 databases but never deletes them, nor zones, Tunnels or Access objects ([ADR-001](adr/001-cf-infra-keeps-no-state.md), [ADR-011](adr/011-cf-infra-declares-what-exists.md)).
 - Creating Tunnels, zones or accounts. cf-infra configures the ones that exist.
 - One tool for Cloudflare and the rest of your infrastructure, with references between them.
 - Every setting enforced, with dashboard changes to it reverted.
