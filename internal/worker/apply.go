@@ -190,7 +190,7 @@ func applyRoute(ctx context.Context, c *cf.Client, script string, r RouteChange)
 		return write.Outcome{Result: write.Mismatched, Err: fmt.Errorf("it was created, but the response cannot be read: %w", err)}
 	}
 	if got.Pattern == "" || got.Script == "" {
-		// The response's shape was not measured; when it holds the ID only,
+		// The response measured holds id, pattern and script; should it hold the ID only,
 		// the route is read back by it.
 		if got.ID == "" {
 			return write.Outcome{Result: write.Mismatched, Err: fmt.Errorf("it was created, but the response has no ID")}

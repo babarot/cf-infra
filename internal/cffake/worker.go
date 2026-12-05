@@ -26,8 +26,8 @@ import (
 // What was not measured is refused and recorded as unknown:
 // override_existing_origin, an environment other than production, and
 // creating a Worker whose name exists. Modeled without a measurement:
-// the route creation's response (cf-infra reads the route back when the
-// response holds its ID only) and the scripts list.
+// the scripts list. The route creation's response (id, pattern, script)
+// and the custom domain deletion's 204 with no body were measured.
 
 // FakeWorker is a Worker in the fake.
 type FakeWorker struct {
@@ -286,7 +286,8 @@ func (f *Fake) serveWorkers(w http.ResponseWriter, r *http.Request, parts []stri
 			if f.afterHook(w) {
 				return true
 			}
-			ok200(w, nil)
+			// Measured: the API answers 204 with no body.
+			w.WriteHeader(http.StatusNoContent)
 			return true
 		}
 		fail(w, http.StatusNotFound, 100114, "Domain not found")

@@ -332,3 +332,11 @@ func TestDescribeMasksIDs(t *testing.T) {
 		}
 	}
 }
+
+// TestNoContent checks that a 204 with no body is a success.
+func TestNoContent(t *testing.T) {
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	if _, err := c.Write(context.Background(), http.MethodDelete, "x", nil, Idempotent); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -25,7 +25,7 @@ Found when the first CI run of govulncheck was killed, and checked by running th
   - The body is marshaled once and sent unchanged on every attempt.
   - Redirects are not followed; a 3xx fails the request. Following a 307 or 308 would send a write again outside these rules.
   - A non-idempotent request gives the transport no way to rewind its body, so `net/http` cannot resend it on its own.
-- Every response keeps its status. A 2xx whose body cannot be decoded is reported with its status; for a write its outcome is unknown, since the write was likely applied.
+- Every response keeps its status. A 2xx whose body cannot be decoded is reported with its status; for a write its outcome is unknown, since the write was likely applied. A 204 with no body is a success, since 204 has no body by definition (deleting a Worker custom domain answers so).
 - A response must start within two minutes of the request, and one attempt, its body included, must finish within five.
 - The rest of ADR-005 stands: raw JSON, read-modify-write with a check before each `PUT`, verified writes, and the HTTP fake.
 

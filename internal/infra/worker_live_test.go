@@ -26,11 +26,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -152,9 +154,14 @@ func TestLiveWorker(t *testing.T) {
 	// A route added after plan stops apply without a write.
 	m2 := doc("", "  routes:\n    - pattern: "+routeHost+"/*\n    - pattern: "+routeHost+"/x/*\n  custom_domains:\n    - hostname: "+domainHost+"\n")
 	res := step("changed after plan", m2, 1)
-	if _, err := c.Write(ctx, http.MethodPost, "zones/"+zone.ID+"/workers/routes", map[string]any{"pattern": routeHost + "/y/*", "script": name}, cf.NonIdempotent); err != nil {
+	created, err := c.Write(ctx, http.MethodPost, "zones/"+zone.ID+"/workers/routes", map[string]any{"pattern": routeHost + "/y/*", "script": name}, cf.NonIdempotent)
+	if err != nil {
 		t.Fatal(err)
 	}
+	// The keys of the route creation's response, which apply verifies.
+	var keys map[string]json.RawMessage
+	_ = json.Unmarshal(created, &keys)
+	t.Logf("route creation response keys: %v", slices.Sorted(maps.Keys(keys)))
 	out.Reset()
 	results, err := engine().Apply(ctx, res)
 	if err == nil || stoppedWith(results[0]) != write.Failed || !strings.Contains(out.String(), "changed after plan") {

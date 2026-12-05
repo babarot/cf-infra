@@ -411,6 +411,11 @@ func (c *Client) send(ctx context.Context, method, target, name string, payload 
 		return nil, &Error{Method: method, Path: name, Status: res.StatusCode, Cause: fmt.Errorf("the response body cannot be read: %w", err), decode: true, outcome: unknownIfWrite(method), header: res.Header}
 	}
 
+	// 204 No Content has no body by definition; deleting a Worker custom
+	// domain answers so.
+	if res.StatusCode == http.StatusNoContent && len(bytes.TrimSpace(raw)) == 0 {
+		return &envelope{Success: true}, nil
+	}
 	var env envelope
 	decodeErr := json.Unmarshal(raw, &env)
 	if res.StatusCode < 200 || res.StatusCode > 299 {
