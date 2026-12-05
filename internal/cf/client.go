@@ -127,6 +127,8 @@ type resultInfo struct {
 	Page    int `json:"page"`
 	PerPage int `json:"per_page"`
 	Count   int `json:"count"`
+	// Cursor is the next page's cursor, on endpoints that page with one.
+	Cursor string `json:"cursor"`
 }
 
 // Message is one entry of a response's errors.
@@ -149,9 +151,35 @@ const (
 	NonIdempotent
 )
 
+// Option changes one request.
+type Option func(*request)
+
+type request struct {
+	header http.Header
+}
+
+// WithHeader sends a header with the request, such as the jurisdiction an
+// R2 bucket is in.
+func WithHeader(key, value string) Option {
+	return func(r *request) {
+		if r.header == nil {
+			r.header = http.Header{}
+		}
+		r.header.Set(key, value)
+	}
+}
+
+func options(opts []Option) request {
+	var r request
+	for _, o := range opts {
+		o(&r)
+	}
+	return r
+}
+
 // Get reads one object and returns its result.
-func (c *Client) Get(ctx context.Context, path string) (json.RawMessage, error) {
-	env, err := c.do(ctx, http.MethodGet, path, nil, Idempotent)
+func (c *Client) Get(ctx context.Context, path string, opts ...Option) (json.RawMessage, error) {
+	env, err := c.do(ctx, http.MethodGet, path, nil, Idempotent, options(opts))
 	if err != nil {
 		return nil, err
 	}
@@ -170,14 +198,15 @@ const perPage = 50
 // total_count and total_pages are not used: right after a write the API
 // reports them from a count that lags by seconds while the items are
 // already current (measured on the DNS records list), and stopping at a stale total_pages would drop the last page.
-func (c *Client) List(ctx context.Context, path string, query url.Values) ([]json.RawMessage, error) {
+func (c *Client) List(ctx context.Context, path string, query url.Values, opts ...Option) ([]json.RawMessage, error) {
+	req := options(opts)
 	var all []json.RawMessage
 	for page := 1; ; page++ {
 		q := url.Values{}
 		maps.Copy(q, query)
 		q.Set("page", strconv.Itoa(page))
 		q.Set("per_page", strconv.Itoa(perPage))
-		env, err := c.do(ctx, http.MethodGet, path+"?"+q.Encode(), nil, Idempotent)
+		env, err := c.do(ctx, http.MethodGet, path+"?"+q.Encode(), nil, Idempotent, req)
 		if err != nil {
 			return nil, err
 		}
@@ -202,9 +231,61 @@ func (c *Client) List(ctx context.Context, path string, query url.Values) ([]jso
 	}
 }
 
+// maxCursorPages bounds a cursor listing, so that a cursor that never ends
+// does not hold the run.
+const maxCursorPages = 1000
+
+// ListCursor reads every page of a list endpoint that pages with a cursor
+// instead of page numbers (R2's bucket list). The items are the list under
+// field in each page's result. It reads the next page while result_info
+// holds a cursor, and stops at the first page that holds none. A page that
+// cannot be read, or a cursor that repeats, gives an *IncompleteError.
+func (c *Client) ListCursor(ctx context.Context, path string, query url.Values, field string, opts ...Option) ([]json.RawMessage, error) {
+	req := options(opts)
+	var all []json.RawMessage
+	cursor := ""
+	seen := map[string]bool{}
+	for page := 1; page <= maxCursorPages; page++ {
+		q := url.Values{}
+		maps.Copy(q, query)
+		q.Set("per_page", strconv.Itoa(perPage))
+		if cursor != "" {
+			q.Set("cursor", cursor)
+		}
+		env, err := c.do(ctx, http.MethodGet, path+"?"+q.Encode(), nil, Idempotent, req)
+		if err != nil {
+			return nil, err
+		}
+		var result map[string]json.RawMessage
+		if err := json.Unmarshal(env.Result, &result); err != nil {
+			return nil, &IncompleteError{Path: path, Reason: fmt.Sprintf("page %d: result is not an object", page)}
+		}
+		var items []json.RawMessage
+		if raw, ok := result[field]; ok && string(raw) != "null" {
+			if err := json.Unmarshal(raw, &items); err != nil {
+				return nil, &IncompleteError{Path: path, Reason: fmt.Sprintf("page %d: %s is not a list", page, field)}
+			}
+		}
+		all = append(all, items...)
+		next := ""
+		if env.ResultInfo != nil {
+			next = env.ResultInfo.Cursor
+		}
+		if next == "" {
+			return all, nil
+		}
+		if seen[next] {
+			return nil, &IncompleteError{Path: path, Reason: "a cursor repeats"}
+		}
+		seen[next] = true
+		cursor = next
+	}
+	return nil, &IncompleteError{Path: path, Reason: fmt.Sprintf("it has more than %d pages", maxCursorPages)}
+}
+
 // Write sends a write and returns its result.
-func (c *Client) Write(ctx context.Context, method, path string, body any, mode WriteMode) (json.RawMessage, error) {
-	env, err := c.do(ctx, method, path, body, mode)
+func (c *Client) Write(ctx context.Context, method, path string, body any, mode WriteMode, opts ...Option) (json.RawMessage, error) {
+	env, err := c.do(ctx, method, path, body, mode, options(opts))
 	if err != nil {
 		return nil, err
 	}
@@ -213,7 +294,7 @@ func (c *Client) Write(ctx context.Context, method, path string, body any, mode 
 
 // do sends a request, sends it again as the retry policy allows, and
 // returns the decoded envelope of a successful response.
-func (c *Client) do(ctx context.Context, method, path string, body any, mode WriteMode) (*envelope, error) {
+func (c *Client) do(ctx context.Context, method, path string, body any, mode WriteMode, req request) (*envelope, error) {
 	var payload []byte
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -231,7 +312,7 @@ func (c *Client) do(ctx context.Context, method, path string, body any, mode Wri
 	name, _, _ := strings.Cut(path, "?")
 
 	for attempt := 0; ; attempt++ {
-		env, e := c.send(ctx, method, target, name, payload, mode)
+		env, e := c.send(ctx, method, target, name, payload, mode, req)
 		if e == nil {
 			return env, nil
 		}
@@ -284,7 +365,7 @@ func (c *Client) retry(e *Error, mode WriteMode, attempt int) (time.Duration, bo
 }
 
 // send sends one request and classifies its response.
-func (c *Client) send(ctx context.Context, method, target, name string, payload []byte, mode WriteMode) (*envelope, error) {
+func (c *Client) send(ctx context.Context, method, target, name string, payload []byte, mode WriteMode, opts request) (*envelope, error) {
 	var body io.Reader
 	if payload != nil {
 		body = bytes.NewReader(payload)
@@ -305,6 +386,7 @@ func (c *Client) send(ctx context.Context, method, target, name string, payload 
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	maps.Copy(req.Header, opts.header)
 
 	c.requests.Add(1)
 	res, err := c.http.Do(req)

@@ -249,3 +249,34 @@ func TestHugeRetryAfterFails(t *testing.T) {
 		}
 	}
 }
+
+// TestListCursorReadsEveryPage serves pages chained by cursors, and needs
+// the header a request option sets.
+func TestListCursorReadsEveryPage(t *testing.T) {
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("cf-r2-jurisdiction") != "eu" {
+			reply(w, 400, map[string]any{"success": false, "errors": []any{map[string]any{"code": 1, "message": "no header"}}})
+			return
+		}
+		next := map[string]string{"": "a", "a": "b", "b": ""}[r.URL.Query().Get("cursor")]
+		info := map[string]any{"per_page": perPage}
+		if next != "" {
+			info["cursor"] = next
+		}
+		reply(w, 200, map[string]any{"success": true, "result": map[string]any{"items": []int{1, 2}}, "result_info": info})
+	})
+	items, err := c.ListCursor(context.Background(), "x", nil, "items", WithHeader("cf-r2-jurisdiction", "eu"))
+	if err != nil || len(items) != 6 {
+		t.Fatalf("got %d items, %v", len(items), err)
+	}
+}
+
+func TestListCursorFailsOnARepeatedCursor(t *testing.T) {
+	c := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		reply(w, 200, map[string]any{"success": true, "result": map[string]any{"items": []int{1}}, "result_info": map[string]any{"cursor": "same"}})
+	})
+	_, err := c.ListCursor(context.Background(), "x", nil, "items")
+	if _, ok := errors.AsType[*IncompleteError](err); !ok {
+		t.Errorf("want an incomplete listing, got %v", err)
+	}
+}
