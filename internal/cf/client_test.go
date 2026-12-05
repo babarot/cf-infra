@@ -301,3 +301,34 @@ func TestDescribeLeavesThePathOut(t *testing.T) {
 		}
 	}
 }
+
+// TestDescribeMasksIDs checks that identifiers in what the API says are
+// masked: UUIDs, 32-digit hexadecimal IDs, and the account and zone IDs of
+// the request path, in any kind of error.
+func TestDescribeMasksIDs(t *testing.T) {
+	const (
+		account = "0123456789abcdef0123456789ABCDEF"
+		uuid    = "4f1b2c3d-1111-4aaa-8bbb-0123456789ab"
+	)
+	for _, tc := range []struct {
+		err  *Error
+		want string
+	}{
+		{&Error{Method: "PATCH", Path: "accounts/acc-1/d1/database/" + uuid, Status: 404, Errors: []Message{{Code: 7404, Message: "The database " + uuid + " could not be found"}}},
+			"HTTP 404: The database <id> could not be found (code 7404)"},
+		{&Error{Method: "GET", Path: "accounts/acc-1/d1/database/app", Status: 400, Errors: []Message{{Code: 1, Message: "account acc-1 and " + account}}},
+			"HTTP 400: account <id> and <id> (code 1)"},
+		{&Error{Method: "GET", Path: "zones/zone-9/dns_records", Status: 500, Cause: fmt.Errorf("zone zone-9 record %s", strings.ToLower(account))},
+			"HTTP 500: zone <id> record <id>"},
+		{&Error{Method: "POST", Path: "accounts/acc-1/cfd_tunnel", Cause: fmt.Errorf("reset for tunnel %s", uuid)},
+			"no response: reset for tunnel <id>"},
+		// A name that is not an ID is kept.
+		{&Error{Method: "GET", Path: "accounts/acc-1/d1/database/app", Status: 404, Errors: []Message{{Code: 7404, Message: "The database app could not be found"}}},
+			"HTTP 404: The database app could not be found (code 7404)"},
+	} {
+		got := Describe(fmt.Errorf("it failed: %w", tc.err))
+		if got != "it failed: "+tc.want {
+			t.Errorf("Describe = %q, want %q", got, "it failed: "+tc.want)
+		}
+	}
+}

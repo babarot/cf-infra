@@ -313,6 +313,10 @@ func (f *Fake) d1Hook(w http.ResponseWriter, r *http.Request) bool {
 		f.pendingAfter, f.pendingCode = status, code
 		return false
 	}
-	fail(w, status, code, "injected failure")
+	msg := "injected failure"
+	if f.D1HookMessage != "" {
+		msg = f.D1HookMessage
+	}
+	fail(w, status, code, msg)
 	return true
 }

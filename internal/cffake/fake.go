@@ -48,6 +48,9 @@ type Fake struct {
 	R2ReadHook func(path, jurisdiction string) (status, code int)
 	// D1Hook, when set, answers a D1 write the same way as AccessHook.
 	D1Hook func(method, path string) (status, code int, applyFirst bool)
+	// D1HookMessage, when set, is the message of D1Hook's failures, such as
+	// one that names an ID, as some API messages do.
+	D1HookMessage string
 	// D1ReadHook, when set, answers a D1 read with status and code when
 	// status is not zero. path is what follows d1/database/ (empty for the
 	// list).

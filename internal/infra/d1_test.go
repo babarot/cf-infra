@@ -333,6 +333,28 @@ func TestD1ErrorsHoldNoIDs(t *testing.T) {
 		leaks(t, "apply", w.out.String(), id)
 		documents(t, w, "apply", res, results, id)
 	})
+	t.Run("a message that names IDs", func(t *testing.T) {
+		// The database is deleted after the read before the write; the
+		// API's message names it and the account by ID.
+		w := newWorld(t)
+		fake := w.fake()
+		id := fake.AddD1Database(account, "app", "")
+		w.d1Manifest(databaseDoc("", "  read_replication: { mode: auto }\n"))
+		res := w.plan()
+		fake.D1Hook = func(method, _ string) (int, int, bool) {
+			if method == "PATCH" {
+				return 404, 7404, false
+			}
+			return 0, 0, false
+		}
+		fake.D1HookMessage = "The database " + id + " could not be found in account " + account
+		results, err := w.engine().Apply(context.Background(), res)
+		if err == nil || !strings.Contains(w.out.String(), "The database <id> could not be found in account <id> (code 7404)") {
+			t.Fatalf("want the write reported: %v\n%s", err, w.out.String())
+		}
+		leaks(t, "apply", w.out.String(), id)
+		documents(t, w, "apply", res, results, id)
+	})
 	t.Run("rejected creation", func(t *testing.T) {
 		w := newWorld(t)
 		fake := w.fake()

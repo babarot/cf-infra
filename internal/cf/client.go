@@ -18,6 +18,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -544,8 +545,8 @@ func (e *Error) retryAfter() (time.Duration, bool) {
 // Describe says what err was for a person to read, without the request
 // path, which holds account and zone IDs. A message an error is wrapped in
 // is kept; the API error inside it is replaced by its status, codes and
-// cause. Every API error shown to the user, or written to a file, goes
-// through Describe.
+// cause, with the identifiers in them masked (mask). Every API error shown
+// to the user, or written to a file, goes through Describe.
 func Describe(err error) string {
 	if err == nil {
 		return ""
@@ -569,20 +570,42 @@ func Describe(err error) string {
 	return s
 }
 
+// idPattern matches the identifiers Cloudflare uses: UUIDs (databases,
+// Tunnels, Access objects) and 32 hexadecimal digits (accounts, zones,
+// records).
+var idPattern = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|\b[0-9a-f]{32}\b`)
+
+// idPlaceholder replaces an identifier in what the API says.
+const idPlaceholder = "<id>"
+
+// mask replaces the identifiers in text the API or the transport wrote: the
+// account and zone IDs of the request path, and anything shaped like an
+// ID. An API message can name what it refers to by ID ("The database
+// <UUID> could not be found").
+func (e *Error) mask(s string) string {
+	parts := strings.Split(e.Path, "/")
+	for i := 0; i+1 < len(parts); i++ {
+		if (parts[i] == "accounts" || parts[i] == "zones") && parts[i+1] != "" {
+			s = strings.ReplaceAll(s, parts[i+1], idPlaceholder)
+		}
+	}
+	return idPattern.ReplaceAllString(s, idPlaceholder)
+}
+
 func (e *Error) describe() string {
 	if e.Status == 0 {
-		return fmt.Sprintf("no response: %v", e.Cause)
+		return e.mask(fmt.Sprintf("no response: %v", e.Cause))
 	}
 	var msgs []string
 	for _, m := range e.Errors {
-		msgs = append(msgs, fmt.Sprintf("%s (code %d)", m.Message, m.Code))
+		msgs = append(msgs, fmt.Sprintf("%s (code %d)", e.mask(m.Message), m.Code))
 	}
 	s := fmt.Sprintf("HTTP %d", e.Status)
 	if len(msgs) > 0 {
 		s += ": " + strings.Join(msgs, "; ")
 	}
 	if e.Cause != nil {
-		s += ": " + e.Cause.Error()
+		s += ": " + e.mask(e.Cause.Error())
 	}
 	if e.Status == http.StatusForbidden {
 		s += ". The token may lack the permission"
