@@ -28,7 +28,8 @@ import (
 //     conditions (10040);
 //   - r2.dev is switched with {"enabled": bool};
 //   - a custom domain is attached with POST domains/custom, which adds a
-//     read-only, proxied CNAME to public.r2.dev with meta.r2_bucket, and
+//     read-only, proxied CNAME to public.r2.dev with meta.r2_bucket (the
+//     name, prefixed with "eu_" for a bucket in eu), and
 //     answers with the fields sent; a hostname that is a custom domain
 //     already is refused (409, 10052), and one with an A, AAAA or CNAME
 //     record (409, 10056); PUT domains/custom/{domain} changes the fields
@@ -71,7 +72,11 @@ func (f *Fake) AddR2CustomDomain(accountID, key string, z *Zone, domain string, 
 
 func (f *Fake) attachR2(b *R2Bucket, z *Zone, domain string, enabled bool, minTLS string) {
 	recID := f.id("rec")
-	z.Records = append(z.Records, Record{ID: recID, Type: "CNAME", Name: domain, Content: "public.r2.dev", TTL: 1, Proxied: true, Meta: Meta{ReadOnly: true, R2Bucket: b.Name}})
+	meta := b.Name
+	if b.Jurisdiction != "" && b.Jurisdiction != "default" {
+		meta = b.Jurisdiction + "_" + b.Name
+	}
+	z.Records = append(z.Records, Record{ID: recID, Type: "CNAME", Name: domain, Content: "public.r2.dev", TTL: 1, Proxied: true, Meta: Meta{ReadOnly: true, R2Bucket: meta}})
 	b.CustomDomains = append(b.CustomDomains, R2CustomDomain{Domain: domain, Enabled: enabled, MinTLS: minTLS, ZoneID: z.ID, recordID: recID})
 }
 

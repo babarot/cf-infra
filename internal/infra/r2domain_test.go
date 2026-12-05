@@ -99,10 +99,13 @@ func TestR2CustomDomainPlanErrors(t *testing.T) {
 	key := fake.AddR2Bucket(account, "default", "images", "ENAM")
 	other := fake.AddR2Bucket(account, "default", "other", "ENAM")
 	fake.AddR2CustomDomain(account, other, z, "taken.example.com", true, "")
+	euBucket := fake.AddR2Bucket(account, "eu", "archive", "EEUR")
+	fake.AddR2CustomDomain(account, euBucket, z, "eu.example.com", true, "")
 	fake.AddRecord(z, cffake.Record{Type: "AAAA", Name: "v6.example.com", Content: "2001:db8::1", TTL: 1})
 	_ = key
 	for _, tc := range []struct{ spec, zone, want string }{
 		{"    - domain: taken.example.com\n", "", "custom domain taken.example.com cannot be attached: the hostname has the custom domain of R2 bucket other"},
+		{"    - domain: eu.example.com\n", "", "custom domain eu.example.com cannot be attached: the hostname has the custom domain of R2 bucket archive in jurisdiction eu"},
 		{"    - domain: v6.example.com\n", "", "custom domain v6.example.com cannot be attached: the hostname has an AAAA record"},
 		{"    - domain: img.example.net\n", "", "no zone of the account that the token can see holds custom domain img.example.net"},
 		{"    - domain: img.example.com\n", "  records:\n    - { name: img, type: CNAME, content: example.net }\n", "the hostname has a CNAME record written at"},

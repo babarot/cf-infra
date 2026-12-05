@@ -28,7 +28,8 @@ type Record struct {
 	// ReadOnly records were made by other systems (Workers, R2) and are
 	// not compared.
 	ReadOnly bool
-	// R2Bucket names the bucket whose custom domain made the record.
+	// R2Bucket names the bucket whose custom domain made the record, as
+	// meta.r2_bucket holds it: "<jurisdiction>_<name>" outside default.
 	R2Bucket string
 }
 

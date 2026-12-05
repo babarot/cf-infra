@@ -323,7 +323,7 @@ func (wr *workerReader) hostInfo(ctx context.Context, accountID, hostname string
 		}
 		switch {
 		case r.R2Bucket != "":
-			found = append(found, "the custom domain of R2 bucket "+r.R2Bucket)
+			found = append(found, "the custom domain of R2 bucket "+r2BucketOfRecord(r.R2Bucket))
 		case r.ReadOnly:
 			found = append(found, "a read-only "+r.Type+" record (made for another custom domain)")
 		default:
@@ -350,6 +350,16 @@ func manifestRecords(set *manifest.Set, zone, hostname string) []string {
 		}
 	}
 	return found
+}
+
+// r2BucketOfRecord names the bucket a record's meta.r2_bucket points to:
+// the name, prefixed with "<jurisdiction>_" outside the default
+// jurisdiction, as measured ("eu_images"). A bucket name has no "_".
+func r2BucketOfRecord(meta string) string {
+	if j, name, ok := strings.Cut(meta, "_"); ok {
+		return name + " in jurisdiction " + j
+	}
+	return meta
 }
 
 func article(recordType string) string {

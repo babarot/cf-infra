@@ -162,8 +162,13 @@ func TestLiveR2CustomDomain(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !slices.ContainsFunc(records, func(r dns.Record) bool {
-		return r.Name == host && r.Type == "CNAME" && r.ReadOnly && r.R2Bucket == name
+		return r.Name == host && r.Type == "CNAME" && r.ReadOnly && r.R2Bucket == "eu_"+name
 	}) {
+		for _, r := range records {
+			if r.Name == host {
+				t.Logf("record of %s: type %s, read-only %v, r2_bucket %q (the bucket is %q)", host, r.Type, r.ReadOnly, r.R2Bucket, name)
+			}
+		}
 		t.Fatalf("the API's CNAME of %s is missing", host)
 	}
 	step("after create", m, 0)
