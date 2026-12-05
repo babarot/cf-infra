@@ -58,9 +58,10 @@ func (r ApplyResult) Stopped() (Op, bool) {
 	return Op{}, false
 }
 
-// stepWrites returns, for a bucket or a database, how many writes apply
-// sends for it when each succeeds; ok is false for other targets. Such a
-// target is one change, however many writes carry it.
+// stepWrites returns, for a bucket, a database, a Worker or a Tunnel it
+// creates, how many writes apply sends for it when each succeeds; ok is
+// false for other targets. Such a target is one change, however many
+// writes carry it.
 func (t *Target) stepWrites() (n int, ok bool) {
 	switch {
 	case t.Bucket != nil:
@@ -75,8 +76,8 @@ func (t *Target) stepWrites() (n int, ok bool) {
 	return 0, false
 }
 
-// allWritesApplied reports whether a bucket or a database counts as one
-// change applied: every write it plans was sent, and applied says each
+// allWritesApplied reports whether a target applied as a sequence of
+// writes (see stepWrites) counts as one change applied: every write it plans was sent, and applied says each
 // result counts. A write that was not sent, after one that did not
 // succeed, is not applied.
 func (r ApplyResult) allWritesApplied(applied func(write.Result) bool) bool {
@@ -481,7 +482,7 @@ func (e *Engine) reportAccess(t *Target, r ApplyResult, took float64) {
 }
 
 // reportSteps prints the line of a target applied as a sequence of writes
-// (a bucket or a database) and, when a write did not succeed, which
+// (see stepWrites) and, when a write did not succeed, which
 // writes before it were applied. noun names the target in the advice to
 // run plan; permission is the one its writes need.
 func (e *Engine) reportSteps(t *Target, r ApplyResult, took float64, created bool, noun, permission string) {

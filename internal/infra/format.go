@@ -283,7 +283,11 @@ func tunnelBlock(t *Target) []string {
 		lines = append(lines, ui.IndentItem+ui.Icon(ui.IconAdd)+" "+ui.Green.Render("config_src: "+tunnel.ConfigSource))
 	}
 	if len(t.Tunnel.Lines) > 0 {
-		lines = append(lines, ui.IndentItem+ui.Icon(ui.IconChange)+" "+ui.Bold.Render("ingress")+ui.Dim.Render("  ordered, declared as a whole"))
+		icon := ui.IconChange
+		if t.Tunnel.Create {
+			icon = ui.IconAdd
+		}
+		lines = append(lines, ui.IndentItem+ui.Icon(icon)+" "+ui.Bold.Render("ingress")+ui.Dim.Render("  ordered, declared as a whole"))
 	}
 	w := 0
 	for _, l := range t.Tunnel.Lines {
