@@ -38,14 +38,15 @@ There is no backend to set up, no lock, and no state holding secrets. Cloudflare
 
 ### YAML that follows the API
 
-Manifests use the API's field names ([ADR-008](adr/008-manifest-names-follow-the-cloudflare-api.md)) in four kinds that match how Cloudflare is managed: `Zone`, `AccessPolicy`, `AccessApplication` and `Tunnel` ([ADR-002](adr/002-kinds-follow-management-units.md)). The format is versioned by cf-infra, not by a provider's major versions.
+Manifests use the API's field names ([ADR-008](adr/008-manifest-names-follow-the-cloudflare-api.md)) in kinds that match how Cloudflare is managed: `Zone`, `AccessPolicy`, `AccessApplication`, `Tunnel`, `R2Bucket` and `D1Database` ([ADR-002](adr/002-kinds-follow-management-units.md), [ADR-011](adr/011-cf-infra-declares-what-exists.md)). The format is versioned by cf-infra, not by a provider's major versions.
 
 ## When to use Terraform instead
 
 cf-infra manages a narrow part of Cloudflare on purpose. Use Terraform if you need:
 
-- Anything outside DNS records, zone settings, self-hosted Access applications, reusable Access policies and Tunnel ingress: WAF and rulesets, Workers, R2, Pages, Gateway, load balancers, redirects.
-- Creating Tunnels, zones or accounts. cf-infra configures what exists.
+- Anything outside DNS records, zone settings, self-hosted Access applications, reusable Access policies, Tunnel ingress, R2 buckets and D1 databases: WAF and rulesets, Workers, Pages, Gateway, load balancers, redirects, R2 custom domains.
+- Deleting what disappears from the manifests. cf-infra creates R2 buckets and D1 databases but never deletes anything ([ADR-011](adr/011-cf-infra-declares-what-exists.md)).
+- Creating Tunnels, zones or accounts. cf-infra configures the ones that exist.
 - One tool for Cloudflare and the rest of your infrastructure, with references between them.
 - Every setting enforced, with dashboard changes to it reverted.
 

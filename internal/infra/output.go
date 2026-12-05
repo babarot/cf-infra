@@ -68,7 +68,8 @@ type Summary struct {
 }
 
 // ChangeEntry is one planned change: the records of one type and name, a
-// zone setting, an Access policy or application, or a Tunnel's ingress.
+// zone setting, an Access policy or application, a Tunnel's ingress, or a
+// write to an R2 bucket or D1 database.
 // Before and After are the values the plan shows, not API payloads.
 type ChangeEntry struct {
 	// Target is the manifest target, such as "Zone example.com".
