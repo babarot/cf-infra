@@ -230,7 +230,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		f.requests = append(f.requests, r.Method+" "+r.URL.Path)
 	}
-	if f.serveAccess(w, r, parts) || f.serveTunnelConfig(w, r, parts) || f.serveR2(w, r, parts) || f.serveD1(w, r, parts) || f.serveWorkers(w, r, parts) {
+	if f.serveAccess(w, r, parts) || f.serveTunnelCreate(w, r, parts) || f.serveTunnelConfig(w, r, parts) || f.serveR2(w, r, parts) || f.serveD1(w, r, parts) || f.serveWorkers(w, r, parts) {
 		return
 	}
 	switch {
@@ -551,7 +551,9 @@ func storedContent(t, c string) (string, bool) {
 		}
 		return a.String(), true
 	case "CNAME", "MX", "NS":
-		return strings.TrimSuffix(strings.ToLower(c), "."), c != ""
+		// A hostname has no colon: a stand-in content that apply failed
+		// to replace is rejected, so that a test sending one fails.
+		return strings.TrimSuffix(strings.ToLower(c), "."), c != "" && !strings.Contains(c, ":")
 	}
 	return c, true
 }

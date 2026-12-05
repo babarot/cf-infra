@@ -104,6 +104,9 @@ type Target struct {
 	deps []*Target
 
 	DNS *dns.Plan
+	// pending lists, for a zone, the CNAMEs whose content names a Tunnel
+	// this apply creates; apply puts in the Tunnel's ID before sending.
+	pending []pendingRecord
 	// Settings is never nil once the target is planned.
 	Settings *zonesetting.Plan
 	// Err leaves the target out of the plan.
@@ -347,6 +350,7 @@ func (e *Engine) Plan(ctx context.Context, paths []string) (*PlanResult, error) 
 	}
 	report := func(t *Target) { p.Progress(fetchRow(t, width)) }
 
+	created := createdTunnels(res)
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(fetchConcurrency)
 	for _, t := range res.Targets {
@@ -356,7 +360,7 @@ func (e *Engine) Plan(ctx context.Context, paths []string) (*PlanResult, error) 
 		}
 		g.Go(func() error {
 			began := e.now()
-			e.planZone(gctx, t, tunnels)
+			e.planZone(gctx, t, tunnels, created)
 			t.elapsed = e.now().Sub(began)
 			if gctx.Err() == nil {
 				report(t)
@@ -392,7 +396,7 @@ func (e *Engine) Plan(ctx context.Context, paths []string) (*PlanResult, error) 
 	return res, nil
 }
 
-func (e *Engine) planZone(ctx context.Context, t *Target, tunnels *tunnelCache) {
+func (e *Engine) planZone(ctx context.Context, t *Target, tunnels *tunnelCache, created map[string]map[string]bool) {
 	t.Settings = &zonesetting.Plan{}
 	if len(t.doc.Spec.Settings) > 0 {
 		remote, err := zonesetting.Fetch(ctx, e.Client, t.zone.ID)
@@ -411,7 +415,7 @@ func (e *Engine) planZone(ctx context.Context, t *Target, tunnels *tunnelCache) 
 		t.DNS = &dns.Plan{Zone: t.zone.Name}
 		return
 	}
-	desired, err := desiredRecords(ctx, t, tunnels)
+	desired, err := desiredRecords(ctx, t, tunnels, created)
 	if err != nil {
 		t.Err = err
 		return
@@ -436,7 +440,7 @@ func (e *Engine) planZone(ctx context.Context, t *Target, tunnels *tunnelCache) 
 
 // desiredRecords turns the manifest's records into their stored form, with
 // Tunnel references resolved.
-func desiredRecords(ctx context.Context, t *Target, tunnels *tunnelCache) ([]dns.Desired, error) {
+func desiredRecords(ctx context.Context, t *Target, tunnels *tunnelCache, created map[string]map[string]bool) ([]dns.Desired, error) {
 	var out []dns.Desired
 	for _, r := range t.doc.Spec.RecordList() {
 		name, err := manifest.FQDN(t.zone.Name, r.Name)
@@ -449,6 +453,15 @@ func desiredRecords(ctx context.Context, t *Target, tunnels *tunnelCache) ([]dns
 			list, err := tunnels.get(ctx, t.zone.AccountID)
 			if err != nil {
 				return nil, fmt.Errorf("tunnels cannot be listed: %s", describe(err))
+			}
+			if !hasTunnel(list, *r.Tunnel) && created[t.zone.AccountID][*r.Tunnel] {
+				// The Tunnel is created by this apply: its ID is not known
+				// yet, so the content says which Tunnel it is, and apply
+				// puts in the ID before sending (see applyZone).
+				d.Content = manifest.PendingTunnel(*r.Tunnel)
+				d.Tunnel = *r.Tunnel
+				t.pending = append(t.pending, pendingRecord{Name: name, Tunnel: *r.Tunnel})
+				break
 			}
 			tun, err := resolve.FindTunnel(list, *r.Tunnel)
 			if err != nil {
@@ -466,6 +479,28 @@ func desiredRecords(ctx context.Context, t *Target, tunnels *tunnelCache) ([]dns
 		out = append(out, d)
 	}
 	return out, nil
+}
+
+// pendingRecord is a CNAME that names a Tunnel the same apply creates.
+type pendingRecord struct {
+	Name   string // the record's FQDN
+	Tunnel string
+}
+
+// createdTunnels maps each account's ID to the names of the Tunnels this
+// plan creates.
+func createdTunnels(res *PlanResult) map[string]map[string]bool {
+	out := map[string]map[string]bool{}
+	for _, t := range res.Targets {
+		if !creating(t) {
+			continue
+		}
+		if out[t.account.ID] == nil {
+			out[t.account.ID] = map[string]bool{}
+		}
+		out[t.account.ID][t.Name] = true
+	}
+	return out
 }
 
 // tunnelCache lists each account's Tunnels once, when a manifest first

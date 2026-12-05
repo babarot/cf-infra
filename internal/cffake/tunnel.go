@@ -53,6 +53,52 @@ func (f *Fake) tunnelConfig(id string) *tunnelConfig {
 	return c
 }
 
+// FakeTunnelToken and FakeTunnelSecret are what the fake returns, when it
+// creates a Tunnel, as the connector token and the credentials file's
+// secret; tests check that they show nowhere.
+const (
+	FakeTunnelToken  = "fake-connector-token-do-not-show"
+	FakeTunnelSecret = "fake-tunnel-secret-do-not-show"
+)
+
+// serveTunnelCreate answers POST accounts/{id}/cfd_tunnel as the API does:
+// a duplicate name fails with 1013, and the response holds the secrets.
+func (f *Fake) serveTunnelCreate(w http.ResponseWriter, r *http.Request, parts []string) bool {
+	if len(parts) != 3 || parts[0] != "accounts" || parts[2] != "cfd_tunnel" || r.Method != http.MethodPost {
+		return false
+	}
+	body, ok := f.readBody(w, r)
+	if !ok {
+		return true
+	}
+	name, _ := body["name"].(string)
+	src, _ := body["config_src"].(string)
+	if src == "" {
+		src = "local"
+	}
+	for _, t := range f.tunnels[parts[1]] {
+		if t.Name == name {
+			fail(w, http.StatusConflict, 1013, "You already have a tunnel with this name. Delete the existing tunnel, or choose a different name for your new tunnel")
+			return true
+		}
+	}
+	if f.hook(w, r) {
+		return true
+	}
+	t := Tunnel{ID: f.id("tunnel"), Name: name, ConfigSrc: src}
+	f.tunnels[parts[1]] = append(f.tunnels[parts[1]], t)
+	if f.afterHook(w) {
+		return true
+	}
+	ok200(w, map[string]any{
+		"id": t.ID, "account_tag": parts[1], "name": t.Name, "config_src": t.ConfigSrc,
+		"status": "inactive", "remote_config": t.ConfigSrc == "cloudflare", "connections": []any{},
+		"credentials_file": map[string]any{"AccountTag": parts[1], "TunnelID": t.ID, "TunnelName": t.Name, "TunnelSecret": FakeTunnelSecret},
+		"token":            FakeTunnelToken,
+	})
+	return true
+}
+
 // serveTunnelConfig answers accounts/{id}/cfd_tunnel/{id}/configurations.
 func (f *Fake) serveTunnelConfig(w http.ResponseWriter, r *http.Request, parts []string) bool {
 	if len(parts) != 5 || parts[0] != "accounts" || parts[2] != "cfd_tunnel" || parts[4] != "configurations" {
@@ -115,4 +161,16 @@ func (f *Fake) serveTunnelConfig(w http.ResponseWriter, r *http.Request, parts [
 		fail(w, http.StatusMethodNotAllowed, 10405, "Method not allowed")
 	}
 	return true
+}
+
+// TunnelNamed returns the Tunnel of an account with a name.
+func (f *Fake) TunnelNamed(accountID, name string) (Tunnel, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, t := range f.tunnels[accountID] {
+		if t.Name == name {
+			return t, true
+		}
+	}
+	return Tunnel{}, false
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/babarot/cf-infra/internal/access"
 	"github.com/babarot/cf-infra/internal/d1"
 	"github.com/babarot/cf-infra/internal/dns"
+	"github.com/babarot/cf-infra/internal/manifest"
 	"github.com/babarot/cf-infra/internal/r2"
 	"github.com/babarot/cf-infra/internal/tunnel"
 	"github.com/babarot/cf-infra/internal/worker"
@@ -82,7 +83,7 @@ type ChangeEntry struct {
 	// Account is the Cloudflare account the target is in.
 	Account string `json:"account,omitempty"`
 	// Resource is dns_records, zone_setting, access_policy,
-	// access_application, tunnel_ingress, r2_bucket, r2_custom_domain,
+	// access_application, tunnel, tunnel_ingress, r2_bucket, r2_custom_domain,
 	// d1_database, worker, worker_route or worker_custom_domain.
 	Resource string   `json:"resource"`
 	Action   string   `json:"action"`
@@ -273,8 +274,10 @@ func opName(c ChangeEntry) string {
 			return "create"
 		}
 		return "read_replication"
-	case "worker":
+	case "worker", "tunnel":
 		return "create"
+	case "tunnel_ingress":
+		return "ingress"
 	case "worker_route":
 		return worker.RouteStep(c.Name)
 	case "worker_custom_domain":
@@ -334,7 +337,13 @@ func targetChanges(t *Target) (changes []ChangeEntry, warnings, notes []string) 
 		warnings = append(warnings, t.Access.Notes...)
 	}
 	if t.Tunnel != nil {
-		changes = append(changes, ingressEntry(label, t.Tunnel))
+		if t.Tunnel.Create {
+			changes = append(changes, ChangeEntry{Target: label, Resource: "tunnel", Action: "create", Name: t.Tunnel.Name,
+				Details: []Detail{{Field: "config_src", Action: "create", After: tunnel.ConfigSource}}})
+		}
+		if t.Tunnel.IngressChanges() {
+			changes = append(changes, ingressEntry(label, t.Tunnel))
+		}
 		warnings = append(warnings, t.Tunnel.Notes...)
 	}
 	if t.Bucket != nil {
@@ -381,6 +390,12 @@ func rrsetEntry(label string, rr dns.RRsetChange) ChangeEntry {
 		}
 		if l.Tunnel != "" {
 			d.Details = append(d.Details, Detail{Field: "tunnel", Action: d.Action, After: l.Tunnel})
+		}
+		if _, ok := manifest.PendingTunnelName(l.Content); ok {
+			// The Tunnel is created by this apply: its address is not
+			// known yet, and the stand-in content is not shown.
+			d.After = nil
+			d.Details = append(d.Details, Detail{Field: "tunnel_created", Action: d.Action, After: true})
 		}
 		for _, f := range l.Fields {
 			fd := Detail{Field: f.Name, Action: "update", After: f.New}
@@ -438,6 +453,9 @@ func accessDetail(l access.Line) Detail {
 
 func ingressEntry(label string, p *tunnel.Plan) ChangeEntry {
 	c := ChangeEntry{Target: label, Resource: "tunnel_ingress", Action: "update", Name: p.Name, Field: "ingress"}
+	if p.Create {
+		c.Action = "create"
+	}
 	for _, l := range p.Lines {
 		d := Detail{Field: l.Rule.Show()}
 		switch l.Op {

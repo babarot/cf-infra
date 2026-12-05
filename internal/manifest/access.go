@@ -79,12 +79,13 @@ type AccessApplicationDoc struct {
 // Decisions a policy can have.
 var Decisions = []string{"allow", "deny", "non_identity", "bypass"}
 
-// KindTunnel is a Tunnel's ingress (ADR-002). Tunnels are named by
-// metadata.name; cf-infra neither creates nor deletes them.
+// KindTunnel is a Tunnel and its ingress (ADR-002). Tunnels are named by
+// metadata.name; cf-infra creates one that does not exist, never deletes
+// one (ADR-011).
 const KindTunnel = "Tunnel"
 
-// Tunnel is the ingress of a Tunnel whose configuration Cloudflare holds
-// (config_src: cloudflare).
+// Tunnel is a Tunnel whose configuration Cloudflare holds (config_src:
+// cloudflare), and its ingress.
 type Tunnel struct {
 	APIVersion string         `yaml:"apiVersion"`
 	Kind       string         `yaml:"kind"`

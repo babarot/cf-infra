@@ -1,4 +1,5 @@
-// Package tunnel plans and applies a Tunnel's ingress.
+// Package tunnel plans and applies a Tunnel's ingress, and creates a
+// Tunnel a manifest writes that does not exist (ADR-011).
 //
 // The configuration is replaced as a whole on PUT,
 // so an update reads it, replaces only the ingress and sends the rest back.
@@ -46,11 +47,17 @@ type Line struct {
 	Rule Rule
 }
 
-// Plan is the planned change of one Tunnel's ingress.
+// Plan is the planned change of one Tunnel's ingress, and its creation
+// when it does not exist.
 type Plan struct {
-	Name  string
-	ID    string
-	Lines []Line
+	Name string
+	// ID is empty when Create is set.
+	ID string
+	// Create says the Tunnel does not exist and apply creates it, with its
+	// ingress held by Cloudflare (config_src: cloudflare), before sending
+	// the ingress.
+	Create bool
+	Lines  []Line
 	// Ingress is the ingress to send, in API form.
 	Ingress []any
 	// Before is the configuration as plan read it.
@@ -61,8 +68,16 @@ type Plan struct {
 	Notes []string
 }
 
-// HasChanges reports whether the ingress changes.
+// HasChanges reports whether the Tunnel is created or its ingress changes.
 func (p *Plan) HasChanges() bool {
+	if p == nil || len(p.Errors) > 0 {
+		return false
+	}
+	return p.Create || p.IngressChanges()
+}
+
+// IngressChanges reports whether the ingress changes.
+func (p *Plan) IngressChanges() bool {
 	if p == nil || len(p.Errors) > 0 {
 		return false
 	}
@@ -74,10 +89,14 @@ func (p *Plan) HasChanges() bool {
 	return false
 }
 
-// Counts returns the rules added and removed.
+// Counts returns the rules added and removed. A Tunnel created is one
+// change, its ingress included.
 func (p *Plan) Counts() (create, update, del int) {
 	if !p.HasChanges() {
 		return
+	}
+	if p.Create {
+		return 1, 0, 0
 	}
 	for _, l := range p.Lines {
 		switch l.Op {
@@ -91,6 +110,30 @@ func (p *Plan) Counts() (create, update, del int) {
 	}
 	return
 }
+
+// Writes returns how many writes apply sends when each succeeds: the
+// creation, then the ingress.
+func (p *Plan) Writes() int {
+	n := 0
+	if p.Create {
+		n++
+	}
+	if p.IngressChanges() {
+		n++
+	}
+	return n
+}
+
+// Permissions the token needs.
+const (
+	ReadPermission  = "Cloudflare Tunnel Read"
+	WritePermission = "Cloudflare Tunnel Write"
+)
+
+// ConfigSource is where a Tunnel cf-infra creates holds its ingress.
+const ConfigSource = "cloudflare"
+
+func tunnelsPath(accountID string) string { return "accounts/" + accountID + "/cfd_tunnel" }
 
 func configPath(accountID, id string) string {
 	return "accounts/" + accountID + "/cfd_tunnel/" + id + "/configurations"
@@ -258,6 +301,42 @@ func Apply(ctx context.Context, c *cf.Client, accountID string, p *Plan) write.O
 		}
 	}
 	return write.Outcome{Result: write.Succeeded}
+}
+
+// Create creates the Tunnel and returns its ID. The API makes its secret
+// (no tunnel_secret is sent). The response also holds the connector token
+// and the credentials file; they are not decoded, so nothing can show,
+// store or log them (ADR-011). Creating is not idempotent: a resend would
+// fail as a duplicate (1013) and hide that the first request created it,
+// so the client resends only after 429.
+func Create(ctx context.Context, c *cf.Client, accountID, name string) (string, write.Outcome) {
+	body := map[string]any{"name": name, "config_src": ConfigSource}
+	raw, err := c.Write(ctx, http.MethodPost, tunnelsPath(accountID), body, cf.NonIdempotent)
+	if err != nil {
+		return "", write.FromError(err)
+	}
+	var r struct {
+		ID        string `json:"id"`
+		Name      string `json:"name"`
+		ConfigSrc string `json:"config_src"`
+	}
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return "", write.Outcome{Result: write.Mismatched, Err: fmt.Errorf("the response cannot be read: %w", err)}
+	}
+	var m []string
+	if r.Name != name {
+		m = append(m, fmt.Sprintf("name came back as %q", r.Name))
+	}
+	if r.ConfigSrc != ConfigSource {
+		m = append(m, fmt.Sprintf("config_src came back as %q", r.ConfigSrc))
+	}
+	if r.ID == "" {
+		m = append(m, "the response has no id")
+	}
+	if len(m) > 0 {
+		return "", write.Outcome{Result: write.Mismatched, Mismatches: m}
+	}
+	return r.ID, write.Outcome{Result: write.Succeeded}
 }
 
 func normalize(v any) any {

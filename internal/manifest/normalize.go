@@ -90,7 +90,7 @@ func Content(t, content string) (string, error) {
 		return a.String(), nil
 	case hostnameTypes[t]:
 		h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(content)), ".")
-		if h == "" || strings.ContainsAny(h, " \t/") {
+		if h == "" || strings.ContainsAny(h, " \t/:") {
 			return "", fmt.Errorf("%q is not a hostname", content)
 		}
 		return h, nil
@@ -105,6 +105,22 @@ func Content(t, content string) (string, error) {
 
 // TunnelTarget is the CNAME content of a Tunnel.
 func TunnelTarget(tunnelID string) string { return tunnelID + ".cfargotunnel.com" }
+
+// pendingTunnelPrefix starts the content plan gives a CNAME that names a
+// Tunnel the same apply creates, whose ID is not known until then. A
+// hostname has no colon, so it is never a record's real content; apply
+// replaces it before the record is sent.
+const pendingTunnelPrefix = "pending-tunnel:"
+
+// PendingTunnel is the content plan gives a CNAME that names a Tunnel the
+// same apply creates.
+func PendingTunnel(name string) string { return pendingTunnelPrefix + name }
+
+// PendingTunnelName returns the name of the Tunnel a pending content
+// names; ok is false for any other content.
+func PendingTunnelName(content string) (string, bool) {
+	return strings.CutPrefix(content, pendingTunnelPrefix)
+}
 
 // Matches reports whether rule matches a record of type t and stored name
 // fqdn in zone.

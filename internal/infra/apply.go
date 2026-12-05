@@ -5,12 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/babarot/cf-infra/internal/access"
 	"github.com/babarot/cf-infra/internal/d1"
 	"github.com/babarot/cf-infra/internal/dns"
+	"github.com/babarot/cf-infra/internal/manifest"
 	"github.com/babarot/cf-infra/internal/r2"
+	"github.com/babarot/cf-infra/internal/resolve"
 	"github.com/babarot/cf-infra/internal/tunnel"
 	"github.com/babarot/cf-infra/internal/ui"
 	"github.com/babarot/cf-infra/internal/worker"
@@ -66,6 +69,8 @@ func (t *Target) stepWrites() (n int, ok bool) {
 		return t.Database.Writes(), true
 	case t.Worker != nil:
 		return t.Worker.Writes(), true
+	case t.Tunnel != nil && t.Tunnel.Create:
+		return t.Tunnel.Writes(), true
 	}
 	return 0, false
 }
@@ -108,6 +113,9 @@ func (e *Engine) Apply(ctx context.Context, res *PlanResult) ([]ApplyResult, err
 	// a zone).
 	bad := map[*Target]*Target{}
 	ids := policyIDs(res)
+	// tunnelIDs maps each account's ID to the IDs of the Tunnels this
+	// apply created, by name, for the records that name them.
+	tunnelIDs := map[string]map[string]string{}
 	for _, t := range res.Targets {
 		if t.Err != nil {
 			continue
@@ -139,9 +147,11 @@ func (e *Engine) Apply(ctx context.Context, res *PlanResult) ([]ApplyResult, err
 		var r ApplyResult
 		if t.Access != nil {
 			r = e.applyAccess(ctx, t, ids)
+		} else if t.Tunnel != nil && t.Tunnel.Create {
+			r = e.createTunnel(ctx, t, tunnelIDs)
 		} else if t.Tunnel != nil {
 			c, u, d := t.Tunnel.Counts()
-			r = ApplyResult{Target: t, Ops: []Op{{Name: "update", Changes: c + u + d, Outcome: tunnel.Apply(ctx, e.Client, t.account.ID, t.Tunnel)}}}
+			r = ApplyResult{Target: t, Ops: []Op{{Name: "ingress", Changes: c + u + d, Outcome: tunnel.Apply(ctx, e.Client, t.account.ID, t.Tunnel)}}}
 		} else if t.Bucket != nil {
 			r = ApplyResult{Target: t}
 			for _, s := range r2.Apply(ctx, e.Client, t.account.ID, t.Bucket, e.bucketHostCheck(t)) {
@@ -158,7 +168,7 @@ func (e *Engine) Apply(ctx context.Context, res *PlanResult) ([]ApplyResult, err
 				r.Ops = append(r.Ops, Op{Name: s.Name, Outcome: s.Outcome})
 			}
 		} else {
-			r = e.applyZone(ctx, t)
+			r = e.applyZone(ctx, t, tunnelIDs[t.zone.AccountID])
 		}
 		took := e.now().Sub(began).Seconds()
 		results = append(results, r)
@@ -174,6 +184,8 @@ func (e *Engine) Apply(ctx context.Context, res *PlanResult) ([]ApplyResult, err
 			}
 		}
 		switch {
+		case t.Tunnel != nil && t.Tunnel.Create:
+			e.reportSteps(t, r, took, true, "Tunnel", tunnel.WritePermission)
 		case t.Access != nil || t.Tunnel != nil:
 			e.reportAccess(t, r, took)
 		case t.Bucket != nil:
@@ -201,7 +213,109 @@ func (e *Engine) Apply(ctx context.Context, res *PlanResult) ([]ApplyResult, err
 	return results, nil
 }
 
-func (e *Engine) applyZone(ctx context.Context, t *Target) ApplyResult {
+// createTunnel creates a Tunnel and sends its ingress. Just before
+// creating, it reads the account's Tunnels again: one of the same name
+// made after plan stops it (ADR-005). The new Tunnel's ID goes into ids.
+func (e *Engine) createTunnel(ctx context.Context, t *Target, ids map[string]map[string]string) ApplyResult {
+	r := ApplyResult{Target: t}
+	list, err := resolve.Tunnels(ctx, e.Client, t.account.ID)
+	switch {
+	case err != nil:
+		r.Ops = append(r.Ops, Op{Name: "create", Outcome: write.Outcome{Result: write.Failed, Err: fmt.Errorf("the account's Tunnels could not be read again before sending: %w", err)}})
+		return r
+	case hasTunnel(list, t.Name):
+		r.Ops = append(r.Ops, Op{Name: "create", Outcome: write.Outcome{Result: write.Failed, Err: fmt.Errorf("tunnel %s was made after plan; nothing was sent; run plan again", t.Name)}})
+		return r
+	}
+	id, out := tunnel.Create(ctx, e.Client, t.account.ID, t.Name)
+	r.Ops = append(r.Ops, Op{Name: "create", Outcome: out})
+	if out.Result != write.Succeeded {
+		return r
+	}
+	if ids[t.account.ID] == nil {
+		ids[t.account.ID] = map[string]string{}
+	}
+	ids[t.account.ID][t.Name] = id
+	if t.Tunnel.IngressChanges() {
+		p := *t.Tunnel
+		p.ID = id
+		r.Ops = append(r.Ops, Op{Name: "ingress", Outcome: tunnel.Apply(ctx, e.Client, t.account.ID, &p)})
+	}
+	return r
+}
+
+// withTunnelIDs returns a copy of a zone's DNS plan with the content of
+// each CNAME that names a Tunnel this apply created set to the Tunnel's
+// address. Only the records plan marked are changed: the same text in
+// another record is left alone. The plan itself is not changed.
+func withTunnelIDs(p *dns.Plan, pending []pendingRecord, ids map[string]string) (*dns.Plan, error) {
+	if len(pending) == 0 {
+		return p, nil
+	}
+	tunnelOf := map[string]string{}
+	for _, r := range pending {
+		tunnelOf[r.Name] = r.Tunnel
+	}
+	fill := func(typ, name, content string) (string, bool, error) {
+		tn, ok := tunnelOf[name]
+		if typ != "CNAME" || !ok {
+			return content, false, nil
+		}
+		if n, ok := manifest.PendingTunnelName(content); !ok || n != tn {
+			return content, false, nil
+		}
+		id := ids[tn]
+		if id == "" {
+			return "", false, fmt.Errorf("CNAME %s names tunnel %s, which has no ID; the records were not sent", name, tn)
+		}
+		return manifest.TunnelTarget(id), true, nil
+	}
+	q := *p
+	q.Batch.Posts = slices.Clone(p.Batch.Posts)
+	q.Batch.Patches = slices.Clone(p.Batch.Patches)
+	q.Predicted = slices.Clone(p.Predicted)
+	nameOf := map[string]string{}
+	for _, r := range p.Predicted {
+		nameOf[r.ID] = r.Name
+	}
+	set := func(typ, name string, c **string) error {
+		if *c == nil {
+			return nil
+		}
+		v, changed, err := fill(typ, name, **c)
+		if err != nil {
+			return err
+		}
+		if changed {
+			// A new pointer: the plan's own field is left as it was.
+			*c = &v
+		}
+		return nil
+	}
+	for i := range q.Batch.Posts {
+		f := &q.Batch.Posts[i]
+		if err := set(f.Type, f.Name, &f.Content); err != nil {
+			return nil, err
+		}
+	}
+	for i := range q.Batch.Patches {
+		f := &q.Batch.Patches[i]
+		if err := set(f.Type, nameOf[f.ID], &f.Content); err != nil {
+			return nil, err
+		}
+	}
+	for i := range q.Predicted {
+		r := &q.Predicted[i]
+		v, _, err := fill(r.Type, r.Name, r.Content)
+		if err != nil {
+			return nil, err
+		}
+		r.Content = v
+	}
+	return &q, nil
+}
+
+func (e *Engine) applyZone(ctx context.Context, t *Target, tunnelIDs map[string]string) ApplyResult {
 	r := ApplyResult{Target: t}
 	for _, ch := range t.Settings.Changes {
 		out := zonesetting.Apply(ctx, e.Client, t.zone.ID, ch)
@@ -212,7 +326,12 @@ func (e *Engine) applyZone(ctx context.Context, t *Target) ApplyResult {
 	}
 	if t.DNS.HasChanges() {
 		c, u, d := t.DNS.Counts()
-		r.Ops = append(r.Ops, Op{Name: "records", Changes: c + u + d, Outcome: dns.Apply(ctx, e.Client, t.zone.ID, t.DNS)})
+		p, err := withTunnelIDs(t.DNS, t.pending, tunnelIDs)
+		if err != nil {
+			r.Ops = append(r.Ops, Op{Name: "records", Changes: c + u + d, Outcome: write.Outcome{Result: write.Failed, Err: err}})
+			return r
+		}
+		r.Ops = append(r.Ops, Op{Name: "records", Changes: c + u + d, Outcome: dns.Apply(ctx, e.Client, t.zone.ID, p)})
 	}
 	return r
 }

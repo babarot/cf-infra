@@ -80,6 +80,7 @@ func TestValidate(t *testing.T) {
 		"    - { name: s, type: SRV, content: x }\n":                                                               "not supported yet",
 		"    - { name: t, type: A, tunnel: home }\n":                                                               "only a CNAME can",
 		"    - { name: x, type: a, content: 192.0.2.1 }\n":                                                         "upper case",
+		"    - { name: c, type: CNAME, content: \"pending-tunnel:home\" }\n":                                       "is not a hostname",
 	}
 	for recs, want := range cases {
 		set, err := Load([]string{write(t, head+"spec:\n  records:\n"+recs)})

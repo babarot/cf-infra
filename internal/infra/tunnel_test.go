@@ -96,7 +96,8 @@ func TestTunnelChanges(t *testing.T) {
 	}
 }
 
-// TestTunnelPlanErrors checks the Tunnels cf-infra cannot manage.
+// TestTunnelPlanErrors checks the Tunnels cf-infra cannot manage, beside
+// one it creates.
 func TestTunnelPlanErrors(t *testing.T) {
 	w := newWorld(t)
 	fake := w.fake()
@@ -106,9 +107,9 @@ func TestTunnelPlanErrors(t *testing.T) {
 		tunnelDoc("missing", "    - { service: http_status:404 }\n") +
 		tunnelDoc("home", "    - { service: http_status:404 }\n"))
 	res := w.plan()
-	w.mustContain("config_src: local", "tunnel missing does not exist")
-	if len(res.Failed()) != 2 || len(res.Changed()) != 1 {
-		t.Errorf("want two left out and home planned:\n%s", w.out.String())
+	w.mustContain("config_src: local", "+ Tunnel missing", "will be created")
+	if len(res.Failed()) != 1 || len(res.Changed()) != 2 {
+		t.Errorf("want laptop left out, home planned and missing created:\n%s", w.out.String())
 	}
 }
 

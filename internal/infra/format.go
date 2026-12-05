@@ -6,7 +6,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/babarot/cf-infra/internal/dns"
+	"github.com/babarot/cf-infra/internal/manifest"
 	"github.com/babarot/cf-infra/internal/r2"
+	"github.com/babarot/cf-infra/internal/tunnel"
 	"github.com/babarot/cf-infra/internal/ui"
 	"github.com/babarot/cf-infra/internal/worker"
 )
@@ -19,7 +21,7 @@ func fetchRow(t *Target, width int) string {
 	case t.Err != nil:
 		first, _, _ := strings.Cut(describe(t.Err), "\n")
 		return fmt.Sprintf("%s%s %s  %s  %s", ui.IndentRoot, ui.Icon(ui.IconError), ui.Bold.Render(name), ui.Dim.Render(took), ui.Dim.Render(first))
-	case t.HasChanges() && (t.Access != nil && t.Access.Create || t.Bucket != nil && t.Bucket.Create || t.Database != nil && t.Database.Create || t.Worker != nil && t.Worker.Create):
+	case t.HasChanges() && (t.Access != nil && t.Access.Create || t.Bucket != nil && t.Bucket.Create || t.Database != nil && t.Database.Create || t.Worker != nil && t.Worker.Create || t.Tunnel != nil && t.Tunnel.Create):
 		return fmt.Sprintf("%s%s %s  %s  %s", ui.IndentRoot, ui.Icon(ui.IconAdd), name, ui.Dim.Render(took), "will be created")
 	case t.HasChanges():
 		c, u, d := t.Counts()
@@ -173,10 +175,13 @@ func fieldChanges(fs []dns.FieldChange) string {
 
 // showContent is how a record's content reads in the plan: TXT quoted, and
 // a Tunnel's CNAME with the Tunnel's name.
-func showContent(t, content, tunnel string) string {
+func showContent(t, content, tunnelName string) string {
 	switch {
-	case tunnel != "":
-		return fmt.Sprintf("tunnel %s (%s)", tunnel, content)
+	case tunnelName != "":
+		if _, ok := manifest.PendingTunnelName(content); ok {
+			return fmt.Sprintf("tunnel %s (created by this apply)", tunnelName)
+		}
+		return fmt.Sprintf("tunnel %s (%s)", tunnelName, content)
 	case t == "TXT" && !strings.HasPrefix(content, `"`):
 		return `"` + content + `"`
 	}
@@ -269,8 +274,17 @@ func tunnelBlock(t *Target) []string {
 	if d > 0 {
 		parts = append(parts, fmt.Sprintf("%d to destroy", d))
 	}
-	lines := []string{ui.Header(ui.IconChange, t.Kind, t.Name, strings.Join(parts, " · "))}
-	lines = append(lines, ui.IndentItem+ui.Icon(ui.IconChange)+" "+ui.Bold.Render("ingress")+ui.Dim.Render("  ordered, declared as a whole"))
+	header := ui.Header(ui.IconChange, t.Kind, t.Name, strings.Join(parts, " · "))
+	if t.Tunnel.Create {
+		header = ui.Header(ui.IconAdd, t.Kind, t.Name, "will be created")
+	}
+	lines := []string{header}
+	if t.Tunnel.Create {
+		lines = append(lines, ui.IndentItem+ui.Icon(ui.IconAdd)+" "+ui.Green.Render("config_src: "+tunnel.ConfigSource))
+	}
+	if len(t.Tunnel.Lines) > 0 {
+		lines = append(lines, ui.IndentItem+ui.Icon(ui.IconChange)+" "+ui.Bold.Render("ingress")+ui.Dim.Render("  ordered, declared as a whole"))
+	}
 	w := 0
 	for _, l := range t.Tunnel.Lines {
 		w = max(w, utf8.RuneCountInString(l.Rule.Show()))
@@ -290,6 +304,9 @@ func tunnelBlock(t *Target) []string {
 	}
 	for _, n := range t.Tunnel.Notes {
 		lines = append(lines, ui.IndentItem+ui.Dim.Render(n))
+	}
+	for _, warn := range t.Warnings {
+		lines = append(lines, ui.IndentItem+ui.Yellow.Render(ui.IconWarning+" "+warn))
 	}
 	return lines
 }
