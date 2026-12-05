@@ -16,6 +16,7 @@ import (
 
 	"github.com/babarot/cf-infra/internal/access"
 	"github.com/babarot/cf-infra/internal/cf"
+	"github.com/babarot/cf-infra/internal/d1"
 	"github.com/babarot/cf-infra/internal/dns"
 	"github.com/babarot/cf-infra/internal/manifest"
 	"github.com/babarot/cf-infra/internal/r2"
@@ -63,6 +64,11 @@ type Target struct {
 	bucketDoc *manifest.R2BucketDoc
 	// Bucket is the plan of an R2 bucket.
 	Bucket *r2.Plan
+
+	databaseDoc *manifest.D1DatabaseDoc
+	// Database is the plan of a D1 database.
+	Database *d1.Plan
+
 	// Warnings are about the target whether it changes or not, such as
 	// r2.dev reaching a bucket that Access protects. They do not stop
 	// apply.
@@ -92,7 +98,7 @@ func (t *Target) Label() string { return t.Kind + " " + t.Name }
 
 // HasChanges reports whether the target is planned and changes something.
 func (t *Target) HasChanges() bool {
-	return t.Err == nil && (t.DNS.HasChanges() || t.Settings.HasChanges() || t.Access.HasChanges() || t.Tunnel.HasChanges() || t.Bucket.HasChanges())
+	return t.Err == nil && (t.DNS.HasChanges() || t.Settings.HasChanges() || t.Access.HasChanges() || t.Tunnel.HasChanges() || t.Bucket.HasChanges() || t.Database.HasChanges())
 }
 
 // Reach is an application that uses a policy.
@@ -105,11 +111,14 @@ type Reach struct {
 }
 
 // rank orders kinds for plan and apply: protection before exposure
-// (ADR-006). Buckets depend on nothing and nothing depends on them; r2.dev
-// exposes a bucket on a path Access cannot protect, so placing them after
-// Access would protect nothing. They run after Tunnel ingress and before
-// zones.
-var rank = map[string]int{manifest.KindAccessPolicy: 0, manifest.KindAccessApplication: 1, manifest.KindTunnel: 2, manifest.KindR2Bucket: 3, manifest.KindZone: 4}
+// (ADR-006). Buckets and databases depend on nothing and nothing depends
+// on them; r2.dev exposes a bucket on a path Access cannot protect, so
+// placing them after Access would protect nothing. They run after Tunnel
+// ingress and before zones, buckets first.
+var rank = map[string]int{
+	manifest.KindAccessPolicy: 0, manifest.KindAccessApplication: 1, manifest.KindTunnel: 2,
+	manifest.KindR2Bucket: 3, manifest.KindD1Database: 4, manifest.KindZone: 5,
+}
 
 // Counts returns how many things the target creates, updates and deletes.
 // A setting that changes is an update.
@@ -122,6 +131,9 @@ func (t *Target) Counts() (create, update, del int) {
 	}
 	if t.Bucket != nil {
 		return t.Bucket.Counts()
+	}
+	if t.Database != nil {
+		return t.Database.Counts()
 	}
 	if t.DNS != nil {
 		create, update, del = t.DNS.Counts()
@@ -215,6 +227,9 @@ func (e *Engine) Plan(ctx context.Context, paths []string) (*PlanResult, error) 
 	for _, d := range set.Buckets {
 		res.Targets = append(res.Targets, &Target{Kind: manifest.KindR2Bucket, Name: bucketName(d.Metadata.Account, d.Metadata), bucketDoc: d})
 	}
+	for _, d := range set.Databases {
+		res.Targets = append(res.Targets, &Target{Kind: manifest.KindD1Database, Name: databaseName(d.Metadata.Account, d.Metadata.Name), databaseDoc: d})
+	}
 	sort.SliceStable(res.Targets, func(i, j int) bool {
 		a, b := res.Targets[i], res.Targets[j]
 		if rank[a.Kind] != rank[b.Kind] {
@@ -284,10 +299,14 @@ func (e *Engine) Plan(ctx context.Context, paths []string) (*PlanResult, error) 
 	if err := e.planR2(ctx, res, accounts); err != nil {
 		return nil, err
 	}
+	if err := e.planD1(ctx, res, accounts); err != nil {
+		return nil, err
+	}
 	linkZones(res)
 	propagate(res)
 
-	// A bucket's name is known in full only once its account is resolved.
+	// The name of a bucket or a database is known in full only once its
+	// account is resolved.
 	width := 0
 	for _, t := range res.Targets {
 		width = max(width, len(t.Label()))

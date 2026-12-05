@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/babarot/cf-infra/internal/access"
+	"github.com/babarot/cf-infra/internal/d1"
 	"github.com/babarot/cf-infra/internal/dns"
 	"github.com/babarot/cf-infra/internal/r2"
 	"github.com/babarot/cf-infra/internal/tunnel"
@@ -75,7 +76,7 @@ type ChangeEntry struct {
 	// Account is the Cloudflare account the target is in.
 	Account string `json:"account,omitempty"`
 	// Resource is dns_records, zone_setting, access_policy,
-	// access_application, tunnel_ingress or r2_bucket.
+	// access_application, tunnel_ingress, r2_bucket or d1_database.
 	Resource string   `json:"resource"`
 	Action   string   `json:"action"`
 	Name     string   `json:"name"`
@@ -210,8 +211,9 @@ func (e *Engine) ApplyDocument(r *PlanResult, results []ApplyResult) Document {
 
 // opName is the write that carries a change: a zone setting is written on
 // its own, the records of a zone in one batch, a bucket's creation and each
-// of its collections and r2.dev in one request each, and an Access object
-// or a Tunnel's ingress in one request.
+// of its collections and r2.dev in one request each, a database's creation
+// and its read replication in one request each, and an Access object or a
+// Tunnel's ingress in one request.
 func opName(c ChangeEntry) string {
 	switch c.Resource {
 	case "zone_setting":
@@ -226,6 +228,11 @@ func opName(c ChangeEntry) string {
 			return "managed_domain"
 		}
 		return c.Field
+	case "d1_database":
+		if c.Field == "" {
+			return "create"
+		}
+		return "read_replication"
 	}
 	return ""
 }
@@ -284,6 +291,9 @@ func targetChanges(t *Target) (changes []ChangeEntry, warnings, notes []string) 
 	}
 	if t.Bucket != nil {
 		changes = append(changes, bucketEntries(label, t.Bucket)...)
+	}
+	if t.Database != nil {
+		changes = append(changes, databaseEntries(label, t.Database)...)
 	}
 	warnings = append(warnings, t.Warnings...)
 	return changes, warnings, notes
@@ -430,6 +440,33 @@ func bucketEntries(label string, p *r2.Plan) []ChangeEntry {
 		}
 		for _, r := range l.Rules {
 			c.Details = append(c.Details, ruleDetail(r))
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// databaseEntries converts a database's plan: the creation, with the
+// values it is created with, then the read replication, a write of its
+// own.
+func databaseEntries(label string, p *d1.Plan) []ChangeEntry {
+	var out []ChangeEntry
+	if p.Create {
+		c := ChangeEntry{Target: label, Resource: "d1_database", Action: "create", Name: p.Name}
+		for _, l := range p.Lines {
+			if l.Key == "jurisdiction" || l.Key == "primary_location_hint" {
+				c.Details = append(c.Details, Detail{Field: l.Key, Action: "create", After: l.New})
+			}
+		}
+		out = append(out, c)
+	}
+	for _, l := range p.Lines {
+		if l.Key != "read_replication.mode" {
+			continue
+		}
+		c := ChangeEntry{Target: label, Resource: "d1_database", Action: "update", Name: p.Name, Field: l.Key, After: l.New}
+		if l.Old != "" {
+			c.Before = l.Old
 		}
 		out = append(out, c)
 	}

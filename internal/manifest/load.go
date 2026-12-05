@@ -46,6 +46,7 @@ type Set struct {
 	Applications []*AccessApplicationDoc
 	Tunnels      []*TunnelDoc
 	Buckets      []*R2BucketDoc
+	Databases    []*D1DatabaseDoc
 }
 
 // Error is a problem in a manifest, with where it is.
@@ -196,6 +197,13 @@ func loadFile(set *Set, file string) Errors {
 				continue
 			}
 			set.Buckets = append(set.Buckets, doc)
+		case KindD1Database:
+			doc := &D1DatabaseDoc{Source: src}
+			if err := n.Load(&doc.D1Database, yaml.WithKnownFields()); err != nil {
+				errs = append(errs, &Error{Source: src, Message: cleanYAMLError(err)})
+				continue
+			}
+			set.Databases = append(set.Databases, doc)
 		case "":
 			errs = append(errs, &Error{Source: src, Message: "kind is missing"})
 		default:

@@ -46,10 +46,20 @@ type Fake struct {
 	// status is not zero. path is what follows r2/buckets/ (empty for the
 	// list); jurisdiction is the one the request names.
 	R2ReadHook func(path, jurisdiction string) (status, code int)
+	// D1Hook, when set, answers a D1 write the same way as AccessHook.
+	D1Hook func(method, path string) (status, code int, applyFirst bool)
+	// D1ReadHook, when set, answers a D1 read with status and code when
+	// status is not zero. path is what follows d1/database/ (empty for the
+	// list).
+	D1ReadHook func(path string) (status, code int)
+	// D1Limit is how many databases an account can hold; zero means 10,
+	// the Free plan's limit.
+	D1Limit int
 
 	accessByAccount map[string]*Access
 	tunnelConfigs   map[string]*tunnelConfig
-	r2              map[string]map[string]*R2Bucket // by account ID, then jurisdiction/name
+	r2              map[string]map[string]*R2Bucket   // by account ID, then jurisdiction/name
+	d1              map[string]map[string]*D1Database // by account ID, then name
 	bodies          []map[string]any
 	clock           int
 	pendingAfter    int
@@ -207,7 +217,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		f.requests = append(f.requests, r.Method+" "+r.URL.Path)
 	}
-	if f.serveAccess(w, r, parts) || f.serveTunnelConfig(w, r, parts) || f.serveR2(w, r, parts) {
+	if f.serveAccess(w, r, parts) || f.serveTunnelConfig(w, r, parts) || f.serveR2(w, r, parts) || f.serveD1(w, r, parts) {
 		return
 	}
 	switch {

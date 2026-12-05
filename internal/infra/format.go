@@ -18,7 +18,7 @@ func fetchRow(t *Target, width int) string {
 	case t.Err != nil:
 		first, _, _ := strings.Cut(describe(t.Err), "\n")
 		return fmt.Sprintf("%s%s %s  %s  %s", ui.IndentRoot, ui.Icon(ui.IconError), ui.Bold.Render(name), ui.Dim.Render(took), ui.Dim.Render(first))
-	case t.HasChanges() && (t.Access != nil && t.Access.Create || t.Bucket != nil && t.Bucket.Create):
+	case t.HasChanges() && (t.Access != nil && t.Access.Create || t.Bucket != nil && t.Bucket.Create || t.Database != nil && t.Database.Create):
 		return fmt.Sprintf("%s%s %s  %s  %s", ui.IndentRoot, ui.Icon(ui.IconAdd), name, ui.Dim.Render(took), "will be created")
 	case t.HasChanges():
 		c, u, d := t.Counts()
@@ -47,6 +47,8 @@ func (e *Engine) printPlan(res *PlanResult) {
 			p.Block(tunnelBlock(t))
 		} else if t.Bucket != nil {
 			p.Block(bucketBlock(t))
+		} else if t.Database != nil {
+			p.Block(databaseBlock(t))
 		} else {
 			p.Block(zoneBlock(t, p.Width()))
 		}
@@ -337,6 +339,30 @@ func bucketBlock(t *Target) []string {
 	}
 	for _, warn := range t.Warnings {
 		lines = append(lines, ui.IndentItem+ui.Yellow.Render(ui.IconWarning+" "+warn))
+	}
+	return lines
+}
+
+// databaseBlock renders a database's creation, with the values it is
+// created with, or its change.
+func databaseBlock(t *Target) []string {
+	db := t.Database
+	icon, right := ui.IconAdd, "will be created"
+	if !db.Create {
+		icon, right = ui.IconChange, "1 to update"
+	}
+	lines := []string{ui.Header(icon, t.Kind, t.Name, right)}
+	w := 0
+	for _, l := range db.Lines {
+		w = max(w, utf8.RuneCountInString(l.Key))
+	}
+	for _, l := range db.Lines {
+		if l.Op == ui.IconAdd {
+			lines = append(lines, fmt.Sprintf("%s%s %-*s  %s", ui.IndentItem, ui.Icon(l.Op), w, l.Key, l.New))
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("%s%s %-*s  %s %s %s", ui.IndentItem, ui.Icon(l.Op), w, l.Key,
+			ui.Dim.Render(l.Old), ui.Dim.Render(ui.IconArrow), ui.Bold.Render(l.New)))
 	}
 	return lines
 }

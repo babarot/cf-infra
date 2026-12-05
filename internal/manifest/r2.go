@@ -12,7 +12,8 @@ const (
 	JurisdictionEU      = "eu"
 )
 
-// LocationHints are the location hints a bucket can be created with.
+// LocationHints are the location hints a bucket or a database can be
+// created with.
 var LocationHints = []string{"apac", "eeur", "enam", "weur", "wnam", "oc"}
 
 // R2Bucket is an R2 bucket and the configuration cf-infra manages on it.

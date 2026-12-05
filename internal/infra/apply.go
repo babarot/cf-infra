@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/babarot/cf-infra/internal/access"
+	"github.com/babarot/cf-infra/internal/d1"
 	"github.com/babarot/cf-infra/internal/dns"
 	"github.com/babarot/cf-infra/internal/r2"
 	"github.com/babarot/cf-infra/internal/tunnel"
@@ -113,6 +114,11 @@ func (e *Engine) Apply(ctx context.Context, res *PlanResult) ([]ApplyResult, err
 			for _, s := range r2.Apply(ctx, e.Client, t.account.ID, t.Bucket) {
 				r.Ops = append(r.Ops, Op{Name: s.Name, Changes: s.Changes, Outcome: s.Outcome})
 			}
+		} else if t.Database != nil {
+			r = ApplyResult{Target: t}
+			for _, s := range d1.Apply(ctx, e.Client, t.account.ID, t.Database) {
+				r.Ops = append(r.Ops, Op{Name: s.Name, Changes: s.Changes, Outcome: s.Outcome})
+			}
 		} else {
 			r = e.applyZone(ctx, t)
 		}
@@ -127,7 +133,9 @@ func (e *Engine) Apply(ctx context.Context, res *PlanResult) ([]ApplyResult, err
 		case t.Access != nil || t.Tunnel != nil:
 			e.reportAccess(t, r, took)
 		case t.Bucket != nil:
-			e.reportBucket(t, r, took)
+			e.reportSteps(t, r, took, t.Bucket.Create, "bucket", r2.WritePermission)
+		case t.Database != nil:
+			e.reportSteps(t, r, took, t.Database.Create, "database", d1.WritePermission)
 		default:
 			e.reportZone(t, r, took)
 		}
@@ -301,9 +309,11 @@ func (e *Engine) reportAccess(t *Target, r ApplyResult, took float64) {
 	}
 }
 
-// reportBucket prints a bucket's line and, when a write did not succeed,
-// which writes before it were applied.
-func (e *Engine) reportBucket(t *Target, r ApplyResult, took float64) {
+// reportSteps prints the line of a target applied as a sequence of writes
+// (a bucket or a database) and, when a write did not succeed, which
+// writes before it were applied. noun names the target in the advice to
+// run plan; permission is the one its writes need.
+func (e *Engine) reportSteps(t *Target, r ApplyResult, took float64, created bool, noun, permission string) {
 	p := e.Printer
 	label := t.Label()
 	timing := ui.Dim.Render(fmt.Sprintf("%.1fs", took))
@@ -316,7 +326,7 @@ func (e *Engine) reportBucket(t *Target, r ApplyResult, took float64) {
 	stop, stopped := r.Stopped()
 	if !stopped {
 		what := "updated: " + strings.Join(done, ", ")
-		if t.Bucket.Create {
+		if created {
 			what = "created"
 			if len(done) > 1 {
 				what += ", then " + strings.Join(done[1:], ", ")
@@ -339,13 +349,13 @@ func (e *Engine) reportBucket(t *Target, r ApplyResult, took float64) {
 		}
 		detail += "\nIt was applied, but not as sent."
 	case write.Unknown:
-		detail = r2Describe(stop.Outcome.Err, r2.WritePermission) + "\nIt may or may not have been applied."
+		detail = describeWith(stop.Outcome.Err, permission) + "\nIt may or may not have been applied."
 	default:
-		detail = r2Describe(stop.Outcome.Err, r2.WritePermission) + "\nIt was not applied."
+		detail = describeWith(stop.Outcome.Err, permission) + "\nIt was not applied."
 	}
 	if len(done) > 0 {
 		detail += " Applied before it: " + strings.Join(done, ", ") + "."
 	}
-	detail += " The writes after it were not sent. Run plan to see the bucket as it is."
+	detail += " The writes after it were not sent. Run plan to see the " + noun + " as it is."
 	p.ErrorReport(label, detail)
 }

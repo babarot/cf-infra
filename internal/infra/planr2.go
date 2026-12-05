@@ -123,7 +123,7 @@ func (e *Engine) planBucket(ctx context.Context, t *Target, r *r2Reader) {
 	acc := t.account.ID
 	b, err := r.lookup(ctx, acc, j, m.Name)
 	if err != nil {
-		t.Err = fmt.Errorf("the bucket cannot be read: %s", r2Describe(err, r2.ReadPermission))
+		t.Err = fmt.Errorf("the bucket cannot be read: %s", describeWith(err, r2.ReadPermission))
 		return
 	}
 	in := r2.Input{Name: m.Name, Jurisdiction: j, Spec: spec, Bucket: b}
@@ -140,13 +140,13 @@ func (e *Engine) planBucket(ctx context.Context, t *Target, r *r2Reader) {
 	}
 	if spec.CORS != nil {
 		if in.Remote.CORS, err = r2.FetchCORS(ctx, e.Client, acc, j, m.Name); err != nil {
-			t.Err = fmt.Errorf("the bucket's CORS configuration cannot be read: %s", r2Describe(err, r2.ReadPermission))
+			t.Err = fmt.Errorf("the bucket's CORS configuration cannot be read: %s", describeWith(err, r2.ReadPermission))
 			return
 		}
 	}
 	if spec.Lifecycle != nil {
 		if in.Remote.Lifecycle, err = r2.FetchLifecycle(ctx, e.Client, acc, j, m.Name); err != nil {
-			t.Err = fmt.Errorf("the bucket's lifecycle rules cannot be read: %s", r2Describe(err, r2.ReadPermission))
+			t.Err = fmt.Errorf("the bucket's lifecycle rules cannot be read: %s", describeWith(err, r2.ReadPermission))
 			return
 		}
 	}
@@ -156,7 +156,7 @@ func (e *Engine) planBucket(ctx context.Context, t *Target, r *r2Reader) {
 	if managedErr == nil {
 		in.Remote.ManagedDomain = &enabled
 	} else if spec.ManagedDomain != nil {
-		t.Err = fmt.Errorf("the bucket's r2.dev setting cannot be read: %s", r2Describe(managedErr, r2.ReadPermission))
+		t.Err = fmt.Errorf("the bucket's r2.dev setting cannot be read: %s", describeWith(managedErr, r2.ReadPermission))
 		return
 	}
 	t.Bucket = r2.Build(in)
@@ -165,7 +165,7 @@ func (e *Engine) planBucket(ctx context.Context, t *Target, r *r2Reader) {
 		return
 	}
 	if managedErr != nil {
-		t.Warnings = append(t.Warnings, fmt.Sprintf("the r2.dev setting cannot be read (%s), so whether r2.dev reaches a bucket that Access protects was not checked", r2Describe(managedErr, r2.ReadPermission)))
+		t.Warnings = append(t.Warnings, fmt.Sprintf("the r2.dev setting cannot be read (%s), so whether r2.dev reaches a bucket that Access protects was not checked", describeWith(managedErr, r2.ReadPermission)))
 		return
 	}
 	after := enabled
@@ -184,7 +184,7 @@ func (e *Engine) planBucket(ctx context.Context, t *Target, r *r2Reader) {
 func (r *r2Reader) exposure(ctx context.Context, accountID, jurisdiction, name string) []string {
 	domains, err := r2.FetchCustomDomains(ctx, r.c, accountID, jurisdiction, name)
 	if err != nil {
-		return []string{fmt.Sprintf("r2.dev is enabled, and the bucket's custom domains cannot be read (%s), so whether Access protects one of them was not checked", r2Describe(err, r2.ReadPermission))}
+		return []string{fmt.Sprintf("r2.dev is enabled, and the bucket's custom domains cannot be read (%s), so whether Access protects one of them was not checked", describeWith(err, r2.ReadPermission))}
 	}
 	if len(domains) == 0 {
 		return nil
@@ -273,7 +273,7 @@ func (r *r2Reader) establishAbsent(ctx context.Context, accountID, jurisdiction,
 		b, err := r.lookup(ctx, accountID, other, name)
 		if err != nil {
 			return fmt.Errorf("bucket %s does not exist in jurisdiction %s, and whether the name exists in %s cannot be read (%s); a bucket is created only when its name is known to be absent from every jurisdiction",
-				name, jurisdiction, other, r2Describe(err, r2.ReadPermission))
+				name, jurisdiction, other, describeWith(err, r2.ReadPermission))
 		}
 		if b != nil {
 			return fmt.Errorf("bucket %s does not exist in jurisdiction %s, but a bucket of that name exists in %s; cf-infra does not create a second bucket of one name. Write jurisdiction: %s to manage that bucket, or create the second one outside cf-infra and import it",
@@ -293,8 +293,9 @@ func (r *r2Reader) establishAbsent(ctx context.Context, accountID, jurisdiction,
 	return nil
 }
 
-// r2Describe is describe with the permission R2 needs named.
-func r2Describe(err error, permission string) string {
+// describeWith is describe with the permission a target needs named, such
+// as R2's or D1's.
+func describeWith(err error, permission string) string {
 	s := describe(err)
 	if strings.HasSuffix(s, "The token may lack the permission") {
 		s += " " + permission
