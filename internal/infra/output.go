@@ -139,7 +139,7 @@ func (e *Engine) PlanDocument(r *PlanResult) Document {
 	for _, t := range r.Targets {
 		label := t.Label()
 		if t.Err != nil {
-			d.Errors = append(d.Errors, Message{Target: label, Message: t.Err.Error()})
+			d.Errors = append(d.Errors, Message{Target: label, Message: describe(t.Err)})
 			continue
 		}
 		if !t.HasChanges() {
@@ -240,7 +240,7 @@ func opStatus(ops []Op, name string) (string, string) {
 		o := op.Outcome
 		msg := ""
 		if o.Err != nil {
-			msg = o.Err.Error()
+			msg = describe(o.Err)
 		}
 		if len(o.Mismatches) > 0 {
 			msg = strings.TrimPrefix(msg+"; "+strings.Join(o.Mismatches, "; "), "; ")

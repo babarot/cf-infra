@@ -58,12 +58,13 @@ func create(ctx context.Context, c *cf.Client, accountID string, p *Plan) write.
 		return write.FromError(err)
 	}
 	b, err := Lookup(ctx, c, accountID, p.Jurisdiction, p.Name)
-	if err != nil || b == nil {
-		why := "the API says it does not exist"
-		if err != nil {
-			why = err.Error()
-		}
-		return write.Outcome{Result: write.Mismatched, Err: fmt.Errorf("it was created, but could not be read back: %s", why)}
+	// The error is kept as a value, so that it is described without its
+	// request path when it is printed.
+	if err != nil {
+		return write.Outcome{Result: write.Mismatched, Err: fmt.Errorf("it was created, but could not be read back: %w", err)}
+	}
+	if b == nil {
+		return write.Outcome{Result: write.Mismatched, Err: fmt.Errorf("it was created, but could not be read back: the API says it does not exist")}
 	}
 	var diff []string
 	if b.Jurisdiction != "" && b.Jurisdiction != p.Jurisdiction {

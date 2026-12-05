@@ -325,7 +325,7 @@ func (e *Engine) Plan(ctx context.Context, paths []string) (*PlanResult, error) 
 		p.Message(fmt.Sprintf("%s Fetched %s in %.1fs", ui.Icon(ui.IconSuccess), plural(len(res.Targets), "target"), took))
 	}
 	for _, t := range failed {
-		p.ErrorReport(t.Label(), t.Err.Error())
+		p.ErrorReport(t.Label(), describe(t.Err))
 	}
 	// A changed target shows its warnings in its block.
 	for _, t := range res.Targets {
@@ -445,34 +445,9 @@ func (tc *tunnelCache) get(ctx context.Context, accountID string) ([]resolve.Tun
 	return e.list, e.err
 }
 
-// describe says what an API error was, without the request path, which
-// holds IDs.
-func describe(err error) string {
-	if apiErr, ok := errors.AsType[*cf.Error](err); ok {
-		if apiErr.Status == 0 {
-			return fmt.Sprintf("no response: %v", apiErr.Cause)
-		}
-		var msgs []string
-		for _, m := range apiErr.Errors {
-			msgs = append(msgs, fmt.Sprintf("%s (code %d)", m.Message, m.Code))
-		}
-		s := fmt.Sprintf("HTTP %d", apiErr.Status)
-		if len(msgs) > 0 {
-			s += ": " + strings.Join(msgs, "; ")
-		}
-		if apiErr.Cause != nil {
-			s += ": " + apiErr.Cause.Error()
-		}
-		if apiErr.Status == 403 {
-			s += ". The token may lack the permission"
-		}
-		return s
-	}
-	if inc, ok := errors.AsType[*cf.IncompleteError](err); ok {
-		return "the listing is incomplete: " + inc.Reason
-	}
-	return err.Error()
-}
+// describe says what an error was, without the request path, which holds
+// IDs (cf.Describe).
+func describe(err error) string { return cf.Describe(err) }
 
 func plural(n int, word string) string {
 	if n == 1 {

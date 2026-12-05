@@ -49,7 +49,7 @@ type Error struct {
 	Err    error
 }
 
-func (e *Error) Error() string { return e.Target + ": " + e.Err.Error() }
+func (e *Error) Error() string { return e.Target + ": " + cf.Describe(e.Err) }
 
 // Importer reads Cloudflare once per account and builds files.
 type Importer struct {

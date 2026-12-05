@@ -382,3 +382,99 @@ func TestR2Document(t *testing.T) {
 		t.Errorf("lifecycle: %+v", l)
 	}
 }
+
+// noIDs fails when output holds the account's ID or a request path: an
+// API error is shown with its status and codes only, since its path holds
+// IDs.
+func noIDs(t *testing.T, label, out string) {
+	t.Helper()
+	for _, leak := range []string{account, "r2/buckets", "accounts/"} {
+		if strings.Contains(out, leak) {
+			t.Errorf("%s holds %q:\n%s", label, leak, out)
+		}
+	}
+}
+
+// failNth answers the nth read whose path ends with suffix, in the default
+// jurisdiction, with a 500.
+func failNth(suffix string, n int) func(string, string) (int, int) {
+	seen := 0
+	return func(path, j string) (int, int) {
+		if j != "default" || !strings.HasSuffix("/"+path, suffix) {
+			return 0, 0
+		}
+		seen++
+		if seen == n {
+			return 500, 10001
+		}
+		return 0, 0
+	}
+}
+
+// TestR2ErrorsHoldNoIDs checks that a read that fails at plan, a read-back
+// that fails after a write, and a read that fails at import show no
+// account ID or request path, in text, json and markdown.
+func TestR2ErrorsHoldNoIDs(t *testing.T) {
+	documents := func(t *testing.T, w *world, label string, res *PlanResult, results []ApplyResult) {
+		t.Helper()
+		var b strings.Builder
+		if results != nil {
+			_ = w.engine().ApplyDocument(res, results).Write(&b)
+		} else {
+			_ = w.engine().PlanDocument(res).Write(&b)
+			_ = w.engine().PlanDocument(res).WriteMarkdown(&b)
+		}
+		noIDs(t, label+" document", b.String())
+	}
+	t.Run("plan", func(t *testing.T) {
+		w := newWorld(t)
+		fake := w.fake()
+		fake.AddR2Bucket(account, "default", "images", "ENAM")
+		fake.R2ReadHook = failNth("/cors", 1)
+		w.r2Manifest(bucketDoc("", "  cors: []\n"))
+		res := w.plan()
+		if len(res.Failed()) != 1 {
+			t.Fatalf("want the bucket left out:\n%s", w.out.String())
+		}
+		noIDs(t, "plan", w.out.String())
+		documents(t, w, "plan", res, nil)
+	})
+	for _, tc := range []struct {
+		name, suffix string
+		n            int
+		want         string
+	}{
+		// Counted from apply on: the bucket is read once, after the
+		// creation.
+		{"read-back after the creation", "/images", 1, "it was created, but could not be read back"},
+		// The CORS write reads before and after sending.
+		{"read-back after a write", "/cors", 2, "was sent, but could not be read back"},
+		{"read before a write", "/lifecycle", 1, "could not be read again before sending"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			fake := w.fake()
+			w.r2Manifest(bucketDoc("", "  cors:\n    - allowed: { origins: ['*'], methods: [GET] }\n  lifecycle: []\n"))
+			res := w.plan()
+			fake.R2ReadHook = failNth(tc.suffix, tc.n)
+			results, err := w.engine().Apply(context.Background(), res)
+			if err == nil || !strings.Contains(w.out.String(), tc.want) || !strings.Contains(w.out.String(), "HTTP 500") {
+				t.Fatalf("want the read reported: %v\n%s", err, w.out.String())
+			}
+			noIDs(t, "apply", w.out.String())
+			documents(t, w, "apply", res, results)
+		})
+	}
+	t.Run("import", func(t *testing.T) {
+		w := newWorld(t)
+		fake := w.fake()
+		fake.AddR2Bucket(account, "default", "images", "ENAM")
+		fake.R2ReadHook = failNth("/lifecycle", 1)
+		res := w.importAll()
+		if len(res.Errors) != 1 || !strings.Contains(w.out.String(), "HTTP 500") {
+			t.Fatalf("want the R2 import reported: %v\n%s", res.Errors, w.out.String())
+		}
+		noIDs(t, "import", w.out.String())
+		noIDs(t, "import error", res.Errors[0].Error())
+	})
+}

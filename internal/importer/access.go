@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/babarot/cf-infra/internal/access"
+	"github.com/babarot/cf-infra/internal/cf"
 	"github.com/babarot/cf-infra/internal/manifest"
 	"github.com/babarot/cf-infra/internal/resolve"
 )
@@ -166,7 +167,7 @@ func ruleLine(x any, tokens func() (map[string]string, error)) (string, string) 
 			}
 			names, err := tokens()
 			if err != nil {
-				return "", "its service tokens cannot be read: " + err.Error()
+				return "", "its service tokens cannot be read: " + cf.Describe(err)
 			}
 			n, ok := names[id]
 			if !ok {

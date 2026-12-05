@@ -206,7 +206,7 @@ func (e *Engine) reportZone(t *Target, r ApplyResult, took float64) {
 	case write.Mismatched:
 		detail = strings.Join(stop.Outcome.Mismatches, "\n")
 		if stop.Outcome.Err != nil {
-			detail = stop.Outcome.Err.Error()
+			detail = describe(stop.Outcome.Err)
 		}
 		detail += "\nIt was applied, but not as sent."
 	case write.Unknown:
@@ -289,7 +289,7 @@ func (e *Engine) reportAccess(t *Target, r ApplyResult, took float64) {
 		p.Progress(fmt.Sprintf("%s%s %s  %s  %s", ui.IndentRoot, ui.Icon(ui.IconWarning), ui.Bold.Render(label), timing, ui.Yellow.Render(done+" with a different result")))
 		detail := strings.Join(op.Outcome.Mismatches, "\n")
 		if op.Outcome.Err != nil {
-			detail = op.Outcome.Err.Error()
+			detail = describe(op.Outcome.Err)
 		}
 		p.ErrorReport(label, detail+"\nIt was applied, but not as sent. Targets that depend on it were not run.")
 	case write.Unknown:
@@ -335,7 +335,7 @@ func (e *Engine) reportBucket(t *Target, r ApplyResult, took float64) {
 	case write.Mismatched:
 		detail = strings.Join(stop.Outcome.Mismatches, "\n")
 		if stop.Outcome.Err != nil {
-			detail = stop.Outcome.Err.Error()
+			detail = describe(stop.Outcome.Err)
 		}
 		detail += "\nIt was applied, but not as sent."
 	case write.Unknown:

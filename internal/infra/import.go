@@ -29,7 +29,7 @@ func (e *Engine) Import(ctx context.Context, dir string, targets []importer.Targ
 		if ctx.Err() != nil {
 			return nil, context.Canceled
 		}
-		return nil, err
+		return nil, errors.New(describe(err))
 	}
 	seen := map[string]bool{}
 	for _, f := range files {
@@ -74,7 +74,7 @@ func (e *Engine) Import(ctx context.Context, dir string, targets []importer.Targ
 		}
 	}
 	for _, x := range errs {
-		e.Printer.ErrorReport(x.Target, x.Err.Error())
+		e.Printer.ErrorReport(x.Target, describe(x.Err))
 	}
 	e.Printer.Blank()
 	e.Printer.Summary(fmt.Sprintf("Wrote %s.", plural(len(files), "file")) + "\n" + ui.Dim.Render(fmt.Sprintf("Cloudflare API: %s", plural(int(e.Client.Requests()), "request"))))

@@ -541,6 +541,55 @@ func (e *Error) retryAfter() (time.Duration, bool) {
 	return 0, false
 }
 
+// Describe says what err was for a person to read, without the request
+// path, which holds account and zone IDs. A message an error is wrapped in
+// is kept; the API error inside it is replaced by its status, codes and
+// cause. Every API error shown to the user, or written to a file, goes
+// through Describe.
+func Describe(err error) string {
+	if err == nil {
+		return ""
+	}
+	s := err.Error()
+	if e, ok := errors.AsType[*Error](err); ok {
+		out := strings.Replace(s, e.Error(), e.describe(), 1)
+		if e.Path != "" && strings.Contains(out, e.Path) {
+			// The wrapper did not print the error as it is; drop it.
+			return e.describe()
+		}
+		return out
+	}
+	if e, ok := errors.AsType[*IncompleteError](err); ok {
+		out := strings.Replace(s, e.Error(), "the listing is incomplete: "+e.Reason, 1)
+		if e.Path != "" && strings.Contains(out, e.Path) {
+			return "the listing is incomplete: " + e.Reason
+		}
+		return out
+	}
+	return s
+}
+
+func (e *Error) describe() string {
+	if e.Status == 0 {
+		return fmt.Sprintf("no response: %v", e.Cause)
+	}
+	var msgs []string
+	for _, m := range e.Errors {
+		msgs = append(msgs, fmt.Sprintf("%s (code %d)", m.Message, m.Code))
+	}
+	s := fmt.Sprintf("HTTP %d", e.Status)
+	if len(msgs) > 0 {
+		s += ": " + strings.Join(msgs, "; ")
+	}
+	if e.Cause != nil {
+		s += ": " + e.Cause.Error()
+	}
+	if e.Status == http.StatusForbidden {
+		s += ". The token may lack the permission"
+	}
+	return s
+}
+
 // IncompleteError says a listing could not be read whole.
 type IncompleteError struct {
 	Path   string

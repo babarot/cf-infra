@@ -16,7 +16,7 @@ func fetchRow(t *Target, width int) string {
 	took := fmt.Sprintf("%4.1fs", t.elapsed.Seconds())
 	switch {
 	case t.Err != nil:
-		first, _, _ := strings.Cut(t.Err.Error(), "\n")
+		first, _, _ := strings.Cut(describe(t.Err), "\n")
 		return fmt.Sprintf("%s%s %s  %s  %s", ui.IndentRoot, ui.Icon(ui.IconError), ui.Bold.Render(name), ui.Dim.Render(took), ui.Dim.Render(first))
 	case t.HasChanges() && (t.Access != nil && t.Access.Create || t.Bucket != nil && t.Bucket.Create):
 		return fmt.Sprintf("%s%s %s  %s  %s", ui.IndentRoot, ui.Icon(ui.IconAdd), name, ui.Dim.Render(took), "will be created")

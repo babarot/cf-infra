@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -278,5 +279,25 @@ func TestListCursorFailsOnARepeatedCursor(t *testing.T) {
 	_, err := c.ListCursor(context.Background(), "x", nil, "items")
 	if _, ok := errors.AsType[*IncompleteError](err); !ok {
 		t.Errorf("want an incomplete listing, got %v", err)
+	}
+}
+
+// TestDescribeLeavesThePathOut checks that a described error keeps the
+// message it is wrapped in and drops the request path, which holds IDs.
+func TestDescribeLeavesThePathOut(t *testing.T) {
+	apiErr := &Error{Method: "GET", Path: "accounts/acc-1/r2/buckets/x/cors", Status: 403, Errors: []Message{{Code: 10000, Message: "denied"}}}
+	inc := &IncompleteError{Path: "accounts/acc-1/r2/buckets", Reason: "a cursor repeats"}
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{apiErr, "HTTP 403: denied (code 10000). The token may lack the permission"},
+		{fmt.Errorf("it could not be read back: %w", apiErr), "it could not be read back: HTTP 403: denied (code 10000). The token may lack the permission"},
+		{fmt.Errorf("listed: %w", inc), "listed: the listing is incomplete: a cursor repeats"},
+		{fmt.Errorf("odd: %v %w", apiErr.Path, apiErr), "HTTP 403: denied (code 10000). The token may lack the permission"},
+	} {
+		if got := Describe(tc.err); got != tc.want {
+			t.Errorf("Describe(%q) = %q, want %q", tc.err, got, tc.want)
+		}
 	}
 }
