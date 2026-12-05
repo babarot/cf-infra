@@ -101,12 +101,12 @@ func TestR2Changes(t *testing.T) {
 			[]string{"~ managed_domain.enabled  false → true", "1 to update"}, "PUT /accounts/acc-acme/r2/buckets/images/domains/managed"},
 		{"a lifecycle rule is added and the default kept", nil,
 			"  lifecycle:\n    - id: a-tmp\n      enabled: true\n      conditions: { prefix: tmp/ }\n      delete_objects_transition: { condition: { type: Age, max_age: 60 } }\n" + defaultLifecycle,
-			[]string{"~ lifecycle", "Default Multipart Abort Rule  {enabled: true", "+ a-tmp", "1 to create"}, "lifecycle"},
+			[]string{"~ lifecycle", "Default Multipart Abort Rule  {enabled: true", "+ a-tmp", "1 to update"}, "lifecycle"},
 		{"a lifecycle rule changes in place", nil,
 			"  lifecycle:\n    - id: Default Multipart Abort Rule\n      enabled: true\n      conditions: {}\n      abort_multipart_uploads_transition: { condition: { type: Age, max_age: 86400 } }\n",
 			[]string{"~ Default Multipart Abort Rule", "max_age: 604800", "max_age: 86400", "1 to update"}, "lifecycle"},
 		{"lifecycle: [] removes every rule", nil, "  lifecycle: []\n",
-			[]string{"- Default Multipart Abort Rule", "1 to destroy"}, "lifecycle"},
+			[]string{"- Default Multipart Abort Rule", "1 to update"}, "lifecycle"},
 		{"CORS rules are reordered", func(b *cffake.R2Bucket) {
 			b.CORS = []any{corsRule("https://a.example.com", "GET"), corsRule("https://b.example.com", "PUT")}
 		}, "  cors:\n    - allowed: { origins: [https://b.example.com], methods: [PUT] }\n    - allowed: { origins: [https://a.example.com], methods: [GET] }\n",
@@ -114,10 +114,10 @@ func TestR2Changes(t *testing.T) {
 		{"a CORS rule is replaced", func(b *cffake.R2Bucket) {
 			b.CORS = []any{corsRule("https://a.example.com", "GET")}
 		}, "  cors:\n    - allowed: { origins: [https://a.example.com], methods: [GET, HEAD] }\n",
-			[]string{"+ {allowed: {origins: [https://a.example.com], methods: [GET, HEAD]}}", "- {allowed: {origins: [https://a.example.com], methods: [GET]}}"}, "cors"},
+			[]string{"+ {allowed: {origins: [https://a.example.com], methods: [GET, HEAD]}}", "- {allowed: {origins: [https://a.example.com], methods: [GET]}}", "1 to update"}, "cors"},
 		{"cors: [] deletes the configuration", func(b *cffake.R2Bucket) {
 			b.CORS = []any{corsRule("https://a.example.com", "GET")}
-		}, "  cors: []\n", []string{"the CORS configuration is deleted", "1 to destroy"}, "DELETE /accounts/acc-acme/r2/buckets/images/cors"},
+		}, "  cors: []\n", []string{"the CORS configuration is deleted", "1 to update"}, "DELETE /accounts/acc-acme/r2/buckets/images/cors"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newWorld(t)
@@ -132,7 +132,12 @@ func TestR2Changes(t *testing.T) {
 			if len(res.Changed()) != 1 {
 				t.Fatalf("want a change:\n%s", w.out.String())
 			}
+			// The bucket is counted, not its rules.
+			if c, u, d := res.Counts(); c != 0 || u != 1 || d != 0 {
+				t.Errorf("counts: %d to create, %d to update, %d to destroy\n%s", c, u, d, w.out.String())
+			}
 			w.applyOK(res)
+			w.mustContain("Apply complete! 1 change applied.")
 			if writes := strings.Join(fake.Writes(), ","); !strings.Contains(writes, tc.write) {
 				t.Errorf("writes: %s", writes)
 			}

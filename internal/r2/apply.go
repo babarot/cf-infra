@@ -14,7 +14,9 @@ import (
 // Step is one write apply sent for a bucket and its outcome.
 type Step struct {
 	// Name is create, cors, lifecycle or managed_domain.
-	Name    string
+	Name string
+	// Changes is 1 for the bucket's first write and 0 for the others,
+	// since the plan counts the bucket as one change (Plan.Counts).
 	Changes int
 	Outcome write.Outcome
 }
@@ -25,22 +27,26 @@ type Step struct {
 // sent.
 func Apply(ctx context.Context, c *cf.Client, accountID string, p *Plan) []Step {
 	var steps []Step
-	run := func(name string, changes int, f func() write.Outcome) bool {
+	run := func(name string, f func() write.Outcome) bool {
 		out := f()
+		changes := 0
+		if len(steps) == 0 {
+			changes = 1
+		}
 		steps = append(steps, Step{Name: name, Changes: changes, Outcome: out})
 		return out.Result == write.Succeeded
 	}
-	if p.Create && !run("create", 1, func() write.Outcome { return create(ctx, c, accountID, p) }) {
+	if p.Create && !run("create", func() write.Outcome { return create(ctx, c, accountID, p) }) {
 		return steps
 	}
-	if p.CORS != nil && !run("cors", p.Changes("cors"), func() write.Outcome { return applyCORS(ctx, c, accountID, p) }) {
+	if p.CORS != nil && !run("cors", func() write.Outcome { return applyCORS(ctx, c, accountID, p) }) {
 		return steps
 	}
-	if p.Lifecycle != nil && !run("lifecycle", p.Changes("lifecycle"), func() write.Outcome { return applyLifecycle(ctx, c, accountID, p) }) {
+	if p.Lifecycle != nil && !run("lifecycle", func() write.Outcome { return applyLifecycle(ctx, c, accountID, p) }) {
 		return steps
 	}
 	if p.ManagedDomain != nil {
-		run("managed_domain", p.Changes("managed_domain.enabled"), func() write.Outcome { return applyManaged(ctx, c, accountID, p) })
+		run("managed_domain", func() write.Outcome { return applyManaged(ctx, c, accountID, p) })
 	}
 	return steps
 }

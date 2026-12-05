@@ -270,57 +270,17 @@ func (p *Plan) HasChanges() bool {
 	return p != nil && len(p.Errors) == 0 && (p.Create || p.CORS != nil || p.Lifecycle != nil || p.ManagedDomain != nil)
 }
 
-// Counts returns how many things the plan creates, updates and deletes: a
-// new bucket is one creation; otherwise r2.dev is an update, each rule
-// added or removed a creation or deletion, a lifecycle rule changed in
-// place an update, and a new order of CORS rules one update.
+// Counts counts the bucket, not its rules: a new bucket is one creation,
+// and any change to an existing bucket is one update, however many rules
+// it adds, changes or removes. A removed rule is not counted as a
+// destruction, which would read as if a bucket were destroyed; the plan's
+// lines still show each rule.
 func (p *Plan) Counts() (create, update, del int) {
-	if !p.HasChanges() {
-		return
-	}
-	if p.Create {
+	switch {
+	case !p.HasChanges():
+		return 0, 0, 0
+	case p.Create:
 		return 1, 0, 0
 	}
-	for _, l := range p.Lines {
-		c, u, d := l.counts()
-		create, update, del = create+c, update+u, del+d
-	}
-	return
-}
-
-func (l Line) counts() (create, update, del int) {
-	if len(l.Rules) == 0 {
-		return 0, 1, 0
-	}
-	reordered := false
-	for _, r := range l.Rules {
-		switch r.Op {
-		case "+":
-			create++
-		case "-":
-			del++
-		case "~":
-			if r.ID != "" {
-				update++
-			} else {
-				reordered = true
-			}
-		}
-	}
-	if reordered {
-		update++
-	}
-	return
-}
-
-// Changes returns how many changes the write of key (cors, lifecycle or
-// managed_domain.enabled) carries.
-func (p *Plan) Changes(key string) int {
-	for _, l := range p.Lines {
-		if l.Key == key {
-			c, u, d := l.counts()
-			return c + u + d
-		}
-	}
-	return 0
+	return 0, 1, 0
 }
