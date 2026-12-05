@@ -9,6 +9,7 @@ import (
 
 	"github.com/babarot/cf-infra/internal/access"
 	"github.com/babarot/cf-infra/internal/dns"
+	"github.com/babarot/cf-infra/internal/r2"
 	"github.com/babarot/cf-infra/internal/tunnel"
 	"github.com/babarot/cf-infra/internal/ui"
 	"github.com/babarot/cf-infra/internal/write"
@@ -107,6 +108,11 @@ func (e *Engine) Apply(ctx context.Context, res *PlanResult) ([]ApplyResult, err
 		} else if t.Tunnel != nil {
 			c, u, d := t.Tunnel.Counts()
 			r = ApplyResult{Target: t, Ops: []Op{{Name: "update", Changes: c + u + d, Outcome: tunnel.Apply(ctx, e.Client, t.account.ID, t.Tunnel)}}}
+		} else if t.Bucket != nil {
+			r = ApplyResult{Target: t}
+			for _, s := range r2.Apply(ctx, e.Client, t.account.ID, t.Bucket) {
+				r.Ops = append(r.Ops, Op{Name: s.Name, Changes: s.Changes, Outcome: s.Outcome})
+			}
 		} else {
 			r = e.applyZone(ctx, t)
 		}
@@ -117,9 +123,12 @@ func (e *Engine) Apply(ctx context.Context, res *PlanResult) ([]ApplyResult, err
 				applied += op.Changes
 			}
 		}
-		if t.Access != nil || t.Tunnel != nil {
+		switch {
+		case t.Access != nil || t.Tunnel != nil:
 			e.reportAccess(t, r, took)
-		} else {
+		case t.Bucket != nil:
+			e.reportBucket(t, r, took)
+		default:
 			e.reportZone(t, r, took)
 		}
 		if _, stopped := r.Stopped(); stopped {
@@ -290,4 +299,53 @@ func (e *Engine) reportAccess(t *Target, r ApplyResult, took float64) {
 		p.Progress(fmt.Sprintf("%s%s %s  %s  %s", ui.IndentRoot, ui.Icon(ui.IconError), ui.Bold.Render(label), timing, ui.Red.Render("failed")))
 		p.ErrorReport(label, describe(op.Outcome.Err)+"\nIt was not applied. Targets that depend on it were not run.")
 	}
+}
+
+// reportBucket prints a bucket's line and, when a write did not succeed,
+// which writes before it were applied.
+func (e *Engine) reportBucket(t *Target, r ApplyResult, took float64) {
+	p := e.Printer
+	label := t.Label()
+	timing := ui.Dim.Render(fmt.Sprintf("%.1fs", took))
+	var done []string
+	for _, op := range r.Ops {
+		if op.Outcome.Result == write.Succeeded {
+			done = append(done, op.Name)
+		}
+	}
+	stop, stopped := r.Stopped()
+	if !stopped {
+		what := "updated: " + strings.Join(done, ", ")
+		if t.Bucket.Create {
+			what = "created"
+			if len(done) > 1 {
+				what += ", then " + strings.Join(done[1:], ", ")
+			}
+		}
+		p.Progress(fmt.Sprintf("%s%s %s  %s  %s", ui.IndentRoot, ui.Icon(ui.IconSuccess), label, timing, what))
+		return
+	}
+	icon, color := ui.IconError, ui.Red
+	if stop.Outcome.Result == write.Mismatched {
+		icon, color = ui.IconWarning, ui.Yellow
+	}
+	p.Progress(fmt.Sprintf("%s%s %s  %s  %s", ui.IndentRoot, ui.Icon(icon), ui.Bold.Render(label), timing, color.Render(stop.Name+": "+stop.Outcome.Result.String())))
+	var detail string
+	switch stop.Outcome.Result {
+	case write.Mismatched:
+		detail = strings.Join(stop.Outcome.Mismatches, "\n")
+		if stop.Outcome.Err != nil {
+			detail = stop.Outcome.Err.Error()
+		}
+		detail += "\nIt was applied, but not as sent."
+	case write.Unknown:
+		detail = r2Describe(stop.Outcome.Err, r2.WritePermission) + "\nIt may or may not have been applied."
+	default:
+		detail = r2Describe(stop.Outcome.Err, r2.WritePermission) + "\nIt was not applied."
+	}
+	if len(done) > 0 {
+		detail += " Applied before it: " + strings.Join(done, ", ") + "."
+	}
+	detail += " The writes after it were not sent. Run plan to see the bucket as it is."
+	p.ErrorReport(label, detail)
 }

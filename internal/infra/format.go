@@ -6,6 +6,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/babarot/cf-infra/internal/dns"
+	"github.com/babarot/cf-infra/internal/r2"
 	"github.com/babarot/cf-infra/internal/ui"
 )
 
@@ -17,7 +18,7 @@ func fetchRow(t *Target, width int) string {
 	case t.Err != nil:
 		first, _, _ := strings.Cut(t.Err.Error(), "\n")
 		return fmt.Sprintf("%s%s %s  %s  %s", ui.IndentRoot, ui.Icon(ui.IconError), ui.Bold.Render(name), ui.Dim.Render(took), ui.Dim.Render(first))
-	case t.HasChanges() && t.Access != nil && t.Access.Create:
+	case t.HasChanges() && (t.Access != nil && t.Access.Create || t.Bucket != nil && t.Bucket.Create):
 		return fmt.Sprintf("%s%s %s  %s  %s", ui.IndentRoot, ui.Icon(ui.IconAdd), name, ui.Dim.Render(took), "will be created")
 	case t.HasChanges():
 		c, u, d := t.Counts()
@@ -44,6 +45,8 @@ func (e *Engine) printPlan(res *PlanResult) {
 			p.Block(accessBlock(t))
 		} else if t.Tunnel != nil {
 			p.Block(tunnelBlock(t))
+		} else if t.Bucket != nil {
+			p.Block(bucketBlock(t))
 		} else {
 			p.Block(zoneBlock(t, p.Width()))
 		}
@@ -284,4 +287,86 @@ func tunnelBlock(t *Target) []string {
 		lines = append(lines, ui.IndentItem+ui.Dim.Render(n))
 	}
 	return lines
+}
+
+// bucketBlock renders a bucket's creation or change: its fields, then each
+// collection with every rule, kept rules faint, since a collection is
+// declared as a whole.
+func bucketBlock(t *Target) []string {
+	b := t.Bucket
+	icon, right := ui.IconAdd, "will be created"
+	if !b.Create {
+		icon = ui.IconChange
+		c, u, d := t.Counts()
+		var parts []string
+		if c > 0 {
+			parts = append(parts, fmt.Sprintf("%d to create", c))
+		}
+		if u > 0 {
+			parts = append(parts, fmt.Sprintf("%d to update", u))
+		}
+		if d > 0 {
+			parts = append(parts, fmt.Sprintf("%d to destroy", d))
+		}
+		right = strings.Join(parts, " · ")
+	}
+	lines := []string{ui.Header(icon, t.Kind, t.Name, right)}
+	w := 0
+	for _, l := range b.Lines {
+		if len(l.Rules) == 0 {
+			w = max(w, utf8.RuneCountInString(l.Key))
+		}
+	}
+	for _, l := range b.Lines {
+		switch {
+		case l.Rules != nil:
+			head := ui.IndentItem + ui.Icon(l.Op) + " " + ui.Bold.Render(l.Key)
+			if l.Note != "" {
+				head += ui.Dim.Render("  " + l.Note)
+			}
+			lines = append(lines, head)
+			for _, r := range l.Rules {
+				lines = append(lines, ruleLines(r)...)
+			}
+		case l.Op == ui.IconAdd:
+			lines = append(lines, fmt.Sprintf("%s%s %-*s  %s", ui.IndentItem, ui.Icon(l.Op), w, l.Key, l.New))
+		default:
+			lines = append(lines, fmt.Sprintf("%s%s %-*s  %s %s %s", ui.IndentItem, ui.Icon(l.Op), w, l.Key,
+				ui.Dim.Render(l.Old), ui.Dim.Render(ui.IconArrow), ui.Bold.Render(l.New)))
+		}
+	}
+	for _, warn := range t.Warnings {
+		lines = append(lines, ui.IndentItem+ui.Yellow.Render(ui.IconWarning+" "+warn))
+	}
+	return lines
+}
+
+// ruleLines renders one rule of a bucket's collection: a lifecycle rule
+// with its id first.
+func ruleLines(r r2.RuleLine) []string {
+	id := ""
+	if r.ID != "" {
+		id = r.ID + "  "
+	}
+	note := ""
+	if r.Note != "" {
+		note = ui.Dim.Render("  " + r.Note)
+	}
+	switch r.Op {
+	case "=":
+		return []string{ui.IndentSub + "  " + ui.Dim.Render(id+r.New)}
+	case "+":
+		return []string{ui.IndentSub + ui.Icon(ui.IconAdd) + " " + ui.Green.Render(id+r.New) + note}
+	case "-":
+		return []string{ui.IndentSub + ui.Icon(ui.IconRemove) + " " + ui.Red.Render(id+r.Old) + note}
+	}
+	if r.ID == "" {
+		// A CORS rule in a new order.
+		return []string{ui.IndentSub + ui.Icon(ui.IconChange) + " " + r.New}
+	}
+	return []string{
+		ui.IndentSub + ui.Icon(ui.IconChange) + " " + ui.Bold.Render(r.ID),
+		ui.IndentSub2 + ui.Icon(ui.IconRemove) + " " + ui.Red.Render(r.Old),
+		ui.IndentSub2 + ui.Icon(ui.IconAdd) + " " + ui.Green.Render(r.New),
+	}
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/babarot/cf-infra/internal/cf"
 	"github.com/babarot/cf-infra/internal/dns"
 	"github.com/babarot/cf-infra/internal/manifest"
+	"github.com/babarot/cf-infra/internal/r2"
 	"github.com/babarot/cf-infra/internal/resolve"
 	"github.com/babarot/cf-infra/internal/tunnel"
 	"github.com/babarot/cf-infra/internal/ui"
@@ -59,6 +60,14 @@ type Target struct {
 	// Tunnel is the plan of a Tunnel's ingress.
 	Tunnel *tunnel.Plan
 
+	bucketDoc *manifest.R2BucketDoc
+	// Bucket is the plan of an R2 bucket.
+	Bucket *r2.Plan
+	// Warnings are about the target whether it changes or not, such as
+	// r2.dev reaching a bucket that Access protects. They do not stop
+	// apply.
+	Warnings []string
+
 	policy  *manifest.AccessPolicyDoc
 	app     *manifest.AccessApplicationDoc
 	account resolve.Account
@@ -83,7 +92,7 @@ func (t *Target) Label() string { return t.Kind + " " + t.Name }
 
 // HasChanges reports whether the target is planned and changes something.
 func (t *Target) HasChanges() bool {
-	return t.Err == nil && (t.DNS.HasChanges() || t.Settings.HasChanges() || t.Access.HasChanges() || t.Tunnel.HasChanges())
+	return t.Err == nil && (t.DNS.HasChanges() || t.Settings.HasChanges() || t.Access.HasChanges() || t.Tunnel.HasChanges() || t.Bucket.HasChanges())
 }
 
 // Reach is an application that uses a policy.
@@ -96,8 +105,11 @@ type Reach struct {
 }
 
 // rank orders kinds for plan and apply: protection before exposure
-// (ADR-006).
-var rank = map[string]int{manifest.KindAccessPolicy: 0, manifest.KindAccessApplication: 1, manifest.KindTunnel: 2, manifest.KindZone: 3}
+// (ADR-006). Buckets depend on nothing and nothing depends on them; r2.dev
+// exposes a bucket on a path Access cannot protect, so placing them after
+// Access would protect nothing. They run after Tunnel ingress and before
+// zones.
+var rank = map[string]int{manifest.KindAccessPolicy: 0, manifest.KindAccessApplication: 1, manifest.KindTunnel: 2, manifest.KindR2Bucket: 3, manifest.KindZone: 4}
 
 // Counts returns how many things the target creates, updates and deletes.
 // A setting that changes is an update.
@@ -107,6 +119,9 @@ func (t *Target) Counts() (create, update, del int) {
 	}
 	if t.Tunnel != nil {
 		return t.Tunnel.Counts()
+	}
+	if t.Bucket != nil {
+		return t.Bucket.Counts()
 	}
 	if t.DNS != nil {
 		create, update, del = t.DNS.Counts()
@@ -197,6 +212,9 @@ func (e *Engine) Plan(ctx context.Context, paths []string) (*PlanResult, error) 
 	for _, d := range set.Tunnels {
 		res.Targets = append(res.Targets, &Target{Kind: manifest.KindTunnel, Name: d.Metadata.Name, tunnelDoc: d})
 	}
+	for _, d := range set.Buckets {
+		res.Targets = append(res.Targets, &Target{Kind: manifest.KindR2Bucket, Name: bucketName(d.Metadata.Account, d.Metadata), bucketDoc: d})
+	}
 	sort.SliceStable(res.Targets, func(i, j int) bool {
 		a, b := res.Targets[i], res.Targets[j]
 		if rank[a.Kind] != rank[b.Kind] {
@@ -212,11 +230,6 @@ func (e *Engine) Plan(ctx context.Context, paths []string) (*PlanResult, error) 
 	p.Progress("Fetching current state from Cloudflare API ...")
 	p.Blank()
 	start := e.now()
-	width := 0
-	for _, t := range res.Targets {
-		width = max(width, len(t.Label()))
-	}
-	report := func(t *Target) { p.Progress(fetchRow(t, width)) }
 
 	var zones []resolve.Zone
 	if len(set.Zones) > 0 {
@@ -264,11 +277,22 @@ func (e *Engine) Plan(ctx context.Context, paths []string) (*PlanResult, error) 
 	}
 
 	tunnels := newTunnelCache(e.Client)
-	if err := e.planAccess(ctx, res, tunnels); err != nil {
+	accounts := &accountCache{c: e.Client}
+	if err := e.planAccess(ctx, res, tunnels, accounts); err != nil {
+		return nil, err
+	}
+	if err := e.planR2(ctx, res, accounts); err != nil {
 		return nil, err
 	}
 	linkZones(res)
 	propagate(res)
+
+	// A bucket's name is known in full only once its account is resolved.
+	width := 0
+	for _, t := range res.Targets {
+		width = max(width, len(t.Label()))
+	}
+	report := func(t *Target) { p.Progress(fetchRow(t, width)) }
 
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(fetchConcurrency)
@@ -302,6 +326,14 @@ func (e *Engine) Plan(ctx context.Context, paths []string) (*PlanResult, error) 
 	}
 	for _, t := range failed {
 		p.ErrorReport(t.Label(), t.Err.Error())
+	}
+	// A changed target shows its warnings in its block.
+	for _, t := range res.Targets {
+		if t.Err == nil && !t.HasChanges() {
+			for _, w := range t.Warnings {
+				p.Warning(t.Label(), w)
+			}
+		}
 	}
 	e.printPlan(res)
 	return res, nil

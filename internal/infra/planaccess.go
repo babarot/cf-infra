@@ -30,7 +30,7 @@ type accountState struct {
 
 // planAccess resolves the accounts of the Access targets, reads each
 // account once and plans its policies and applications.
-func (e *Engine) planAccess(ctx context.Context, res *PlanResult, tunnels *tunnelCache) error {
+func (e *Engine) planAccess(ctx context.Context, res *PlanResult, tunnels *tunnelCache, accountList *accountCache) error {
 	var targets []*Target
 	for _, t := range res.Targets {
 		if t.policy != nil || t.app != nil || t.tunnelDoc != nil {
@@ -40,7 +40,7 @@ func (e *Engine) planAccess(ctx context.Context, res *PlanResult, tunnels *tunne
 	if len(targets) == 0 {
 		return nil
 	}
-	accounts, err := resolve.Accounts(ctx, e.Client)
+	accounts, err := accountList.get(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
 			return context.Canceled

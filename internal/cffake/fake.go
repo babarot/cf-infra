@@ -40,9 +40,16 @@ type Fake struct {
 	AccessHook func(method, path string) (status, code int, applyFirst bool)
 	// TokensStatus, when set, answers the service token list with it.
 	TokensStatus int
+	// R2Hook, when set, answers an R2 write the same way as AccessHook.
+	R2Hook func(method, path string) (status, code int, applyFirst bool)
+	// R2ReadHook, when set, answers an R2 read with status and code when
+	// status is not zero. path is what follows r2/buckets/ (empty for the
+	// list); jurisdiction is the one the request names.
+	R2ReadHook func(path, jurisdiction string) (status, code int)
 
 	accessByAccount map[string]*Access
 	tunnelConfigs   map[string]*tunnelConfig
+	r2              map[string]map[string]*R2Bucket // by account ID, then jurisdiction/name
 	bodies          []map[string]any
 	clock           int
 	pendingAfter    int
@@ -200,7 +207,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		f.requests = append(f.requests, r.Method+" "+r.URL.Path)
 	}
-	if f.serveAccess(w, r, parts) || f.serveTunnelConfig(w, r, parts) {
+	if f.serveAccess(w, r, parts) || f.serveTunnelConfig(w, r, parts) || f.serveR2(w, r, parts) {
 		return
 	}
 	switch {

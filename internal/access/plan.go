@@ -216,7 +216,7 @@ func BuildApp(in AppInput) *Plan {
 	p := &Plan{Name: in.Name, Set: map[string]any{}}
 	found := byName(in.Remote, in.Name)
 	for _, f := range found {
-		p.Domains = append(p.Domains, hostnames(f.Raw)...)
+		p.Domains = append(p.Domains, Hostnames(f.Raw)...)
 	}
 	if len(found) > 1 {
 		p.Errors = append(p.Errors, fmt.Sprintf("%d applications are named %s; cf-infra names applications uniquely", len(found), in.Name))
@@ -390,10 +390,10 @@ func equalStrings(a, b []string) bool {
 	return true
 }
 
-// hostnames are every hostname an application protects: its domain, the
+// Hostnames are every hostname an application protects: its domain, the
 // URIs of its public destinations and its self_hosted_domains, each maybe
 // with a path.
-func hostnames(raw map[string]any) []string {
+func Hostnames(raw map[string]any) []string {
 	var out []string
 	if d, ok := raw["domain"].(string); ok && d != "" {
 		out = append(out, d)

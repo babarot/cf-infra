@@ -9,6 +9,7 @@ import (
 
 	"github.com/babarot/cf-infra/internal/access"
 	"github.com/babarot/cf-infra/internal/dns"
+	"github.com/babarot/cf-infra/internal/r2"
 	"github.com/babarot/cf-infra/internal/tunnel"
 	"github.com/babarot/cf-infra/internal/write"
 )
@@ -74,7 +75,7 @@ type ChangeEntry struct {
 	// Account is the Cloudflare account the target is in.
 	Account string `json:"account,omitempty"`
 	// Resource is dns_records, zone_setting, access_policy,
-	// access_application or tunnel_ingress.
+	// access_application, tunnel_ingress or r2_bucket.
 	Resource string   `json:"resource"`
 	Action   string   `json:"action"`
 	Name     string   `json:"name"`
@@ -142,6 +143,10 @@ func (e *Engine) PlanDocument(r *PlanResult) Document {
 			continue
 		}
 		if !t.HasChanges() {
+			// A target's own warnings hold whether it changes or not.
+			for _, w := range t.Warnings {
+				d.Warnings = append(d.Warnings, Message{Target: label, Message: w})
+			}
 			continue
 		}
 		changes, warnings, notes := targetChanges(t)
@@ -204,14 +209,23 @@ func (e *Engine) ApplyDocument(r *PlanResult, results []ApplyResult) Document {
 }
 
 // opName is the write that carries a change: a zone setting is written on
-// its own, the records of a zone in one batch, and an Access object or a
-// Tunnel's ingress in one request.
+// its own, the records of a zone in one batch, a bucket's creation and each
+// of its collections and r2.dev in one request each, and an Access object
+// or a Tunnel's ingress in one request.
 func opName(c ChangeEntry) string {
 	switch c.Resource {
 	case "zone_setting":
 		return c.Name
 	case "dns_records":
 		return "records"
+	case "r2_bucket":
+		switch c.Field {
+		case "":
+			return "create"
+		case "managed_domain.enabled":
+			return "managed_domain"
+		}
+		return c.Field
 	}
 	return ""
 }
@@ -268,6 +282,10 @@ func targetChanges(t *Target) (changes []ChangeEntry, warnings, notes []string) 
 		changes = append(changes, ingressEntry(label, t.Tunnel))
 		warnings = append(warnings, t.Tunnel.Notes...)
 	}
+	if t.Bucket != nil {
+		changes = append(changes, bucketEntries(label, t.Bucket)...)
+	}
+	warnings = append(warnings, t.Warnings...)
 	return changes, warnings, notes
 }
 
@@ -382,4 +400,61 @@ func targetAccount(t *Target) string {
 		return t.account.Name
 	}
 	return t.zone.AccountName
+}
+
+// bucketEntries converts a bucket's plan: the creation, with the values it
+// is created with, then one change per write (r2.dev, CORS, lifecycle),
+// each collection with a detail per rule.
+func bucketEntries(label string, p *r2.Plan) []ChangeEntry {
+	var out []ChangeEntry
+	var create *ChangeEntry
+	if p.Create {
+		out = append(out, ChangeEntry{Target: label, Resource: "r2_bucket", Action: "create", Name: p.Name})
+		create = &out[0]
+		create.Details = append(create.Details, Detail{Field: "jurisdiction", Action: "create", After: p.Jurisdiction})
+	}
+	for _, l := range p.Lines {
+		// The values a bucket is created with go with the creation.
+		if create != nil && (l.Key == "jurisdiction" || l.Key == "location_hint") {
+			if l.Key == "location_hint" {
+				create.Details = append(create.Details, Detail{Field: l.Key, Action: "create", After: l.New})
+			}
+			continue
+		}
+		c := ChangeEntry{Target: label, Resource: "r2_bucket", Action: "update", Name: p.Name, Field: l.Key}
+		if l.Rules == nil {
+			if l.Old != "" {
+				c.Before = l.Old
+			}
+			c.After = l.New
+		}
+		for _, r := range l.Rules {
+			c.Details = append(c.Details, ruleDetail(r))
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+func ruleDetail(r r2.RuleLine) Detail {
+	field := r.ID
+	if field == "" {
+		field = "rule"
+	}
+	d := Detail{Field: field}
+	switch r.Op {
+	case "+":
+		d.Action, d.After = "create", r.New
+	case "-":
+		d.Action, d.Before = "delete", r.Old
+	case "=":
+		d.Action, d.After = "keep", r.New
+	default:
+		if r.ID == "" {
+			d.Action, d.After = "reorder", r.New
+		} else {
+			d.Action, d.Before, d.After = "update", r.Old, r.New
+		}
+	}
+	return d
 }
