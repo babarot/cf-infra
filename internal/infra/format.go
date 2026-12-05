@@ -8,6 +8,7 @@ import (
 	"github.com/babarot/cf-infra/internal/dns"
 	"github.com/babarot/cf-infra/internal/r2"
 	"github.com/babarot/cf-infra/internal/ui"
+	"github.com/babarot/cf-infra/internal/worker"
 )
 
 // fetchRow is the line printed when a target has been fetched and planned.
@@ -18,7 +19,7 @@ func fetchRow(t *Target, width int) string {
 	case t.Err != nil:
 		first, _, _ := strings.Cut(describe(t.Err), "\n")
 		return fmt.Sprintf("%s%s %s  %s  %s", ui.IndentRoot, ui.Icon(ui.IconError), ui.Bold.Render(name), ui.Dim.Render(took), ui.Dim.Render(first))
-	case t.HasChanges() && (t.Access != nil && t.Access.Create || t.Bucket != nil && t.Bucket.Create || t.Database != nil && t.Database.Create):
+	case t.HasChanges() && (t.Access != nil && t.Access.Create || t.Bucket != nil && t.Bucket.Create || t.Database != nil && t.Database.Create || t.Worker != nil && t.Worker.Create):
 		return fmt.Sprintf("%s%s %s  %s  %s", ui.IndentRoot, ui.Icon(ui.IconAdd), name, ui.Dim.Render(took), "will be created")
 	case t.HasChanges():
 		c, u, d := t.Counts()
@@ -49,6 +50,8 @@ func (e *Engine) printPlan(res *PlanResult) {
 			p.Block(bucketBlock(t))
 		} else if t.Database != nil {
 			p.Block(databaseBlock(t))
+		} else if t.Worker != nil {
+			p.Block(workerBlock(t))
 		} else {
 			p.Block(zoneBlock(t, p.Width()))
 		}
@@ -394,5 +397,64 @@ func ruleLines(r r2.RuleLine) []string {
 		ui.IndentSub + ui.Icon(ui.IconChange) + " " + ui.Bold.Render(r.ID),
 		ui.IndentSub2 + ui.Icon(ui.IconRemove) + " " + ui.Red.Render(r.Old),
 		ui.IndentSub2 + ui.Icon(ui.IconAdd) + " " + ui.Green.Render(r.New),
+	}
+}
+
+// workerBlock renders a Worker's creation or change: the routes and
+// custom domains it adds or deletes, with the DNS record and certificate
+// the API makes or removes for a custom domain on its own (ADR-001).
+func workerBlock(t *Target) []string {
+	w := t.Worker
+	icon, right := ui.IconAdd, "will be created"
+	if !w.Create {
+		icon, right = ui.IconChange, "1 to update"
+	}
+	lines := []string{ui.Header(icon, t.Kind, t.Name, right)}
+	if len(w.Routes) > 0 {
+		lines = append(lines, ui.IndentItem+ui.Icon(ui.IconChange)+" "+ui.Bold.Render("routes"))
+		for _, r := range w.Routes {
+			if r.Op == "+" {
+				lines = append(lines, ui.IndentSub+ui.Icon(ui.IconAdd)+" "+ui.Green.Render(r.Pattern)+ui.Dim.Render("  zone "+r.Zone.Name))
+				continue
+			}
+			lines = append(lines, ui.IndentSub+ui.Icon(ui.IconRemove)+" "+ui.Red.Render(r.Pattern)+ui.Dim.Render("  not in manifests; reconcile: authoritative"))
+			lines = append(lines, ui.IndentSub2+ui.Dim.Render(routeDeleteNote))
+		}
+	}
+	if len(w.Domains) > 0 {
+		lines = append(lines, ui.IndentItem+ui.Icon(ui.IconChange)+" "+ui.Bold.Render("custom_domains"))
+		for _, d := range w.Domains {
+			if d.Op == "+" {
+				lines = append(lines, ui.IndentSub+ui.Icon(ui.IconAdd)+" "+ui.Green.Render(d.Hostname))
+			} else {
+				lines = append(lines, ui.IndentSub+ui.Icon(ui.IconRemove)+" "+ui.Red.Render(d.Hostname)+ui.Dim.Render("  not in manifests; reconcile: authoritative"))
+			}
+			for _, x := range domainImplied(d) {
+				lines = append(lines, ui.IndentSub2+ui.Dim.Render(x))
+			}
+		}
+	}
+	for _, warn := range t.Warnings {
+		lines = append(lines, ui.IndentItem+ui.Yellow.Render(ui.IconWarning+" "+warn))
+	}
+	return lines
+}
+
+// routeDeleteNote is shown under a route an authoritative collection
+// deletes: a route can be what stands in front of an origin.
+const routeDeleteNote = "requests to this pattern no longer reach the Worker; if the Worker guards an origin, they reach the origin directly"
+
+// domainImplied says what the API does on its own when a custom domain is
+// attached or detached: the read-only AAAA record and the certificate.
+func domainImplied(d worker.DomainChange) []string {
+	if d.Op == "+" {
+		return []string{
+			"implied: + AAAA " + d.Hostname + " 100:: (proxied, read-only), made by the API",
+			"implied: + certificate for " + d.Hostname + ", issued by the API",
+		}
+	}
+	return []string{
+		"implied: - AAAA " + d.Hostname + " 100:: (read-only), deleted by the API",
+		"implied: - certificate for " + d.Hostname + ", removed by the API",
 	}
 }

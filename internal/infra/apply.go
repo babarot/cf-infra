@@ -13,6 +13,7 @@ import (
 	"github.com/babarot/cf-infra/internal/r2"
 	"github.com/babarot/cf-infra/internal/tunnel"
 	"github.com/babarot/cf-infra/internal/ui"
+	"github.com/babarot/cf-infra/internal/worker"
 	"github.com/babarot/cf-infra/internal/write"
 	"github.com/babarot/cf-infra/internal/zonesetting"
 )
@@ -63,6 +64,8 @@ func (t *Target) stepWrites() (n int, ok bool) {
 		return t.Bucket.Writes(), true
 	case t.Database != nil:
 		return t.Database.Writes(), true
+	case t.Worker != nil:
+		return t.Worker.Writes(), true
 	}
 	return 0, false
 }
@@ -149,6 +152,11 @@ func (e *Engine) Apply(ctx context.Context, res *PlanResult) ([]ApplyResult, err
 			for _, s := range d1.Apply(ctx, e.Client, t.account.ID, t.Database) {
 				r.Ops = append(r.Ops, Op{Name: s.Name, Outcome: s.Outcome})
 			}
+		} else if t.Worker != nil {
+			r = ApplyResult{Target: t}
+			for _, s := range worker.Apply(ctx, e.Client, t.account.ID, t.Worker, e.hostCheck(t)) {
+				r.Ops = append(r.Ops, Op{Name: s.Name, Outcome: s.Outcome})
+			}
 		} else {
 			r = e.applyZone(ctx, t)
 		}
@@ -172,6 +180,8 @@ func (e *Engine) Apply(ctx context.Context, res *PlanResult) ([]ApplyResult, err
 			e.reportSteps(t, r, took, t.Bucket.Create, "bucket", r2.WritePermission)
 		case t.Database != nil:
 			e.reportSteps(t, r, took, t.Database.Create, "database", d1.WritePermission)
+		case t.Worker != nil:
+			e.reportSteps(t, r, took, t.Worker.Create, "Worker", worker.WritePermission)
 		default:
 			e.reportZone(t, r, took)
 		}
@@ -299,6 +309,12 @@ func (e *Engine) applyAccess(ctx context.Context, t *Target, ids map[string]map[
 		name = "create"
 	}
 	c, u, d := t.Access.Counts()
+	if t.accessRecheck != nil {
+		if err := t.accessRecheck(ctx); err != nil {
+			r.Ops = append(r.Ops, Op{Name: name, Changes: c + u + d, Outcome: write.Outcome{Result: write.Failed, Err: err}})
+			return r
+		}
+	}
 	var out write.Outcome
 	if t.policy != nil {
 		var id string
@@ -394,4 +410,39 @@ func (e *Engine) reportSteps(t *Target, r ApplyResult, took float64, created boo
 	}
 	detail += " The writes after it were not sent. Run plan to see the " + noun + " as it is."
 	p.ErrorReport(label, detail)
+}
+
+// hostCheck reads again, just before a Worker is written, the Access
+// applications when the Worker is exposed on workers.dev or preview URLs,
+// and the DNS records of the hostnames its custom domains are attached
+// to, which plan found free of a record the attach would collide with
+// (ADR-005).
+func (e *Engine) hostCheck(t *Target) func(context.Context) error {
+	return func(ctx context.Context) error {
+		if t.workerAccessCheck != nil {
+			if err := t.workerAccessCheck(ctx); err != nil {
+				return err
+			}
+		}
+		records := map[string][]dns.Record{}
+		for _, d := range t.Worker.Domains {
+			if d.Op != "+" {
+				continue
+			}
+			list, ok := records[d.Zone.ID]
+			if !ok {
+				var err error
+				if list, err = dns.Fetch(ctx, e.Client, d.Zone.ID); err != nil {
+					return fmt.Errorf("the DNS records of zone %s could not be read again before sending: %w", d.Zone.Name, err)
+				}
+				records[d.Zone.ID] = list
+			}
+			for _, r := range list {
+				if r.Name == d.Hostname && collides(r.Type) {
+					return fmt.Errorf("custom domain %s: the hostname has %s %s record, made after plan; nothing was sent; run plan again", d.Hostname, article(r.Type), r.Type)
+				}
+			}
+		}
+		return nil
+	}
 }

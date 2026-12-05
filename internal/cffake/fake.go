@@ -58,11 +58,20 @@ type Fake struct {
 	// D1Limit is how many databases an account can hold; zero means 10,
 	// the Free plan's limit.
 	D1Limit int
+	// WorkerHook, when set, answers a Workers, route or custom domain
+	// write the same way as AccessHook.
+	WorkerHook func(method, path string) (status, code int, applyFirst bool)
+	// WorkerReadHook, when set, answers a Workers, route or custom domain
+	// read with status and code when status is not zero. path is the
+	// request path without its leading slash.
+	WorkerReadHook func(path string) (status, code int)
 
 	accessByAccount map[string]*Access
 	tunnelConfigs   map[string]*tunnelConfig
 	r2              map[string]map[string]*R2Bucket   // by account ID, then jurisdiction/name
 	d1              map[string]map[string]*D1Database // by account ID, then name
+	workers         map[string]*workerState           // by account ID
+	routes          map[string][]*fakeRoute           // by zone ID
 	bodies          []map[string]any
 	clock           int
 	pendingAfter    int
@@ -220,7 +229,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		f.requests = append(f.requests, r.Method+" "+r.URL.Path)
 	}
-	if f.serveAccess(w, r, parts) || f.serveTunnelConfig(w, r, parts) || f.serveR2(w, r, parts) || f.serveD1(w, r, parts) {
+	if f.serveAccess(w, r, parts) || f.serveTunnelConfig(w, r, parts) || f.serveR2(w, r, parts) || f.serveD1(w, r, parts) || f.serveWorkers(w, r, parts) {
 		return
 	}
 	switch {

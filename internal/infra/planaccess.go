@@ -278,11 +278,12 @@ func reach(p *Target, st *accountState, targets []*Target) []Reach {
 	return out
 }
 
-// linkZones draws the edges of ADR-006 that end at Tunnels and zones: a
-// Tunnel depends on the applications whose domain its ingress routes, and
-// a zone on the applications whose domain is in it and on the Tunnels that
-// route a hostname in it or that its records name. A route or a record
-// must not expose a hostname before its application exists.
+// linkZones draws the edges of ADR-006 that end at Tunnels, Workers and
+// zones: a Tunnel depends on the applications whose domain its ingress
+// routes, a Worker on those whose domain its routes or custom domains
+// name, and a zone on the applications whose domain is in it and on the
+// Tunnels that route a hostname in it or that its records name. A route or
+// a record must not expose a hostname before its application exists.
 func linkZones(res *PlanResult) {
 	for _, tun := range res.Targets {
 		if tun.tunnelDoc == nil {
@@ -300,6 +301,28 @@ func linkZones(res *PlanResult) {
 			}
 			if anyMatch(hosts, domains, hostMatches) {
 				tun.deps = append(tun.deps, a)
+			}
+		}
+	}
+	// A Worker depends on the applications whose domain matches a route or
+	// custom domain it writes, so that it adds none before the
+	// application protecting it exists.
+	for _, w := range res.Targets {
+		if w.workerDoc == nil {
+			continue
+		}
+		hosts := workerHosts(w)
+		for _, a := range res.Targets {
+			if a.app == nil || (a.account.ID != "" && w.account.ID != "" && a.account.ID != w.account.ID) {
+				continue
+			}
+			domains := appDomains(a)
+			if len(domains) == 0 && a.Err != nil {
+				w.deps = append(w.deps, a)
+				continue
+			}
+			if anyMatch(hosts, domains, hostMatches) {
+				w.deps = append(w.deps, a)
 			}
 		}
 	}
@@ -344,6 +367,20 @@ func linkZones(res *PlanResult) {
 			}
 		}
 	}
+}
+
+// workerHosts are the hostnames a Worker's manifest routes, wildcards
+// kept, and its custom domains.
+func workerHosts(t *Target) []string {
+	var out []string
+	for _, r := range t.workerDoc.Spec.RouteList() {
+		h, _ := manifest.PatternHost(r.Pattern)
+		out = append(out, h)
+	}
+	for _, d := range t.workerDoc.Spec.CustomDomainList() {
+		out = append(out, d.Hostname)
+	}
+	return out
 }
 
 // appDomains are the hostnames an application protects: the domain the

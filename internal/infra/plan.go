@@ -23,6 +23,7 @@ import (
 	"github.com/babarot/cf-infra/internal/resolve"
 	"github.com/babarot/cf-infra/internal/tunnel"
 	"github.com/babarot/cf-infra/internal/ui"
+	"github.com/babarot/cf-infra/internal/worker"
 	"github.com/babarot/cf-infra/internal/zonesetting"
 )
 
@@ -69,6 +70,23 @@ type Target struct {
 	// Database is the plan of a D1 database.
 	Database *d1.Plan
 
+	workerDoc *manifest.WorkerDoc
+	// Worker is the plan of a Worker.
+	Worker *worker.Plan
+	// workerState is the Worker as plan read it; nil for one it creates.
+	workerState *worker.Worker
+	// workerHostsRead says the Worker's routes and the account's custom
+	// domains were read.
+	workerHostsRead bool
+	// accessRecheck, for an application that starts protecting a hostname,
+	// reads again whether a Worker exposed on workers.dev or preview URLs
+	// answers for it; apply runs it just before sending.
+	accessRecheck func(context.Context) error
+	// workerAccessCheck, for a Worker exposed on workers.dev or preview
+	// URLs that this plan adds routes or custom domains to, reads the
+	// Access applications again; apply runs it just before writing.
+	workerAccessCheck func(context.Context) error
+
 	// Warnings are about the target whether it changes or not, such as
 	// r2.dev reaching a bucket that Access protects. They do not stop
 	// apply.
@@ -98,7 +116,7 @@ func (t *Target) Label() string { return t.Kind + " " + t.Name }
 
 // HasChanges reports whether the target is planned and changes something.
 func (t *Target) HasChanges() bool {
-	return t.Err == nil && (t.DNS.HasChanges() || t.Settings.HasChanges() || t.Access.HasChanges() || t.Tunnel.HasChanges() || t.Bucket.HasChanges() || t.Database.HasChanges())
+	return t.Err == nil && (t.DNS.HasChanges() || t.Settings.HasChanges() || t.Access.HasChanges() || t.Tunnel.HasChanges() || t.Bucket.HasChanges() || t.Database.HasChanges() || t.Worker.HasChanges())
 }
 
 // Reach is an application that uses a policy.
@@ -111,13 +129,15 @@ type Reach struct {
 }
 
 // rank orders kinds for plan and apply: protection before exposure
-// (ADR-006). Buckets and databases depend on nothing and nothing depends
-// on them; r2.dev exposes a bucket on a path Access cannot protect, so
-// placing them after Access would protect nothing. They run after Tunnel
-// ingress and before zones, buckets first.
+// (ADR-006). A Worker's routes and custom domains expose hostnames, so a
+// Worker runs after the Access applications it depends on, like Tunnel
+// ingress. Buckets and databases depend on nothing and nothing depends on
+// them; r2.dev exposes a bucket on a path Access cannot protect, so
+// placing them after Access would protect nothing. They run after Workers
+// and before zones, buckets first.
 var rank = map[string]int{
 	manifest.KindAccessPolicy: 0, manifest.KindAccessApplication: 1, manifest.KindTunnel: 2,
-	manifest.KindR2Bucket: 3, manifest.KindD1Database: 4, manifest.KindZone: 5,
+	manifest.KindWorker: 3, manifest.KindR2Bucket: 4, manifest.KindD1Database: 5, manifest.KindZone: 6,
 }
 
 // Counts returns how many things the target creates, updates and deletes.
@@ -134,6 +154,9 @@ func (t *Target) Counts() (create, update, del int) {
 	}
 	if t.Database != nil {
 		return t.Database.Counts()
+	}
+	if t.Worker != nil {
+		return t.Worker.Counts()
 	}
 	if t.DNS != nil {
 		create, update, del = t.DNS.Counts()
@@ -230,6 +253,9 @@ func (e *Engine) Plan(ctx context.Context, paths []string) (*PlanResult, error) 
 	for _, d := range set.Databases {
 		res.Targets = append(res.Targets, &Target{Kind: manifest.KindD1Database, Name: databaseName(d.Metadata.Account, d.Metadata.Name), databaseDoc: d})
 	}
+	for _, d := range set.Workers {
+		res.Targets = append(res.Targets, &Target{Kind: manifest.KindWorker, Name: workerName(d.Metadata.Account, d.Metadata.Name), workerDoc: d})
+	}
 	sort.SliceStable(res.Targets, func(i, j int) bool {
 		a, b := res.Targets[i], res.Targets[j]
 		if rank[a.Kind] != rank[b.Kind] {
@@ -295,6 +321,13 @@ func (e *Engine) Plan(ctx context.Context, paths []string) (*PlanResult, error) 
 	accounts := &accountCache{c: e.Client}
 	if err := e.planAccess(ctx, res, tunnels, accounts); err != nil {
 		return nil, err
+	}
+	wr := newWorkerReader(e.Client)
+	if err := e.planWorkers(ctx, res, set, accounts, wr); err != nil {
+		return nil, err
+	}
+	if len(set.Workers) > 0 || len(set.Applications) > 0 {
+		e.checkWorkersDev(ctx, res, wr)
 	}
 	if err := e.planR2(ctx, res, accounts); err != nil {
 		return nil, err

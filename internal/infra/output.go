@@ -12,6 +12,7 @@ import (
 	"github.com/babarot/cf-infra/internal/dns"
 	"github.com/babarot/cf-infra/internal/r2"
 	"github.com/babarot/cf-infra/internal/tunnel"
+	"github.com/babarot/cf-infra/internal/worker"
 	"github.com/babarot/cf-infra/internal/write"
 )
 
@@ -71,8 +72,9 @@ type Summary struct {
 }
 
 // ChangeEntry is one planned change: the records of one type and name, a
-// zone setting, an Access policy or application, a Tunnel's ingress, or a
-// write to an R2 bucket or D1 database.
+// zone setting, an Access policy or application, a Tunnel's ingress, a
+// write to an R2 bucket or D1 database, or a Worker's creation, route or
+// custom domain.
 // Before and After are the values the plan shows, not API payloads.
 type ChangeEntry struct {
 	// Target is the manifest target, such as "Zone example.com".
@@ -80,7 +82,8 @@ type ChangeEntry struct {
 	// Account is the Cloudflare account the target is in.
 	Account string `json:"account,omitempty"`
 	// Resource is dns_records, zone_setting, access_policy,
-	// access_application, tunnel_ingress, r2_bucket or d1_database.
+	// access_application, tunnel_ingress, r2_bucket, d1_database, worker,
+	// worker_route or worker_custom_domain.
 	Resource string   `json:"resource"`
 	Action   string   `json:"action"`
 	Name     string   `json:"name"`
@@ -270,6 +273,12 @@ func opName(c ChangeEntry) string {
 			return "create"
 		}
 		return "read_replication"
+	case "worker":
+		return "create"
+	case "worker_route":
+		return worker.RouteStep(c.Name)
+	case "worker_custom_domain":
+		return worker.DomainStep(c.Name)
 	}
 	return ""
 }
@@ -331,6 +340,9 @@ func targetChanges(t *Target) (changes []ChangeEntry, warnings, notes []string) 
 	}
 	if t.Database != nil {
 		changes = append(changes, databaseEntries(label, t.Database)...)
+	}
+	if t.Worker != nil {
+		changes = append(changes, workerEntries(label, t.Worker)...)
 	}
 	warnings = append(warnings, t.Warnings...)
 	return changes, warnings, notes
@@ -531,4 +543,40 @@ func ruleDetail(r r2.RuleLine) Detail {
 		}
 	}
 	return d
+}
+
+// workerEntries converts a Worker's plan: its creation, then each route
+// and custom domain, a write of its own, with what the API does on its own
+// for a custom domain as implied details.
+func workerEntries(label string, p *worker.Plan) []ChangeEntry {
+	var out []ChangeEntry
+	if p.Create {
+		out = append(out, ChangeEntry{Target: label, Resource: "worker", Action: "create", Name: p.Name})
+	}
+	for _, r := range p.Routes {
+		c := ChangeEntry{Target: label, Resource: "worker_route", Action: "create", Name: r.Pattern}
+		if r.Op == "-" {
+			c.Action = "delete"
+		} else {
+			c.Details = []Detail{{Field: "zone", Action: "create", After: r.Zone.Name}}
+		}
+		out = append(out, c)
+	}
+	for _, d := range p.Domains {
+		c := ChangeEntry{Target: label, Resource: "worker_custom_domain", Action: "create", Name: d.Hostname}
+		if d.Op == "-" {
+			c.Action = "delete"
+			c.Details = []Detail{
+				{Field: "dns_record", Action: "implied", Before: "AAAA " + d.Hostname + " 100::"},
+				{Field: "certificate", Action: "implied", Before: d.Hostname},
+			}
+		} else {
+			c.Details = []Detail{
+				{Field: "dns_record", Action: "implied", After: "AAAA " + d.Hostname + " 100::"},
+				{Field: "certificate", Action: "implied", After: d.Hostname},
+			}
+		}
+		out = append(out, c)
+	}
+	return out
 }

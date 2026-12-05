@@ -25,23 +25,24 @@ type File struct {
 	Left []string
 }
 
-// Target names what to import: Kind is "zone", "access", "tunnel", "r2"
-// or "d1", and Name is a zone or Tunnel name (empty for access, r2
-// and d1).
+// Target names what to import: Kind is "zone", "access", "tunnel", "r2",
+// "d1" or "workers", and Name is a zone or Tunnel name (empty for the
+// others).
 type Target struct {
 	Kind, Name string
 }
 
-// ParseTarget reads zone/<name>, access, tunnel/<name>, r2 or d1.
+// ParseTarget reads zone/<name>, access, tunnel/<name>, r2, d1 or
+// workers.
 func ParseTarget(s string) (Target, error) {
-	if s == "access" || s == "r2" || s == "d1" {
+	if s == "access" || s == "r2" || s == "d1" || s == "workers" {
 		return Target{Kind: s}, nil
 	}
 	kind, name, ok := strings.Cut(s, "/")
 	if ok && name != "" && (kind == "zone" || kind == "tunnel") {
 		return Target{Kind: kind, Name: name}, nil
 	}
-	return Target{}, fmt.Errorf("%q is not a target: write zone/<name>, access, tunnel/<name>, r2 or d1", s)
+	return Target{}, fmt.Errorf("%q is not a target: write zone/<name>, access, tunnel/<name>, r2, d1 or workers", s)
 }
 
 // Error is a target that could not be read; nothing is written for it.
@@ -61,7 +62,8 @@ type Importer struct {
 }
 
 // Build reads what the targets name, every zone, Access, Tunnel, R2
-// bucket and D1 database the token can see when there are none, and
+// bucket, D1 database and Worker the token can see when there are none,
+// and
 // returns the files. A target that
 // cannot be read is returned as an Error, and the others still are.
 func (im *Importer) Build(ctx context.Context, targets []Target) ([]File, []*Error, error) {
@@ -83,7 +85,7 @@ func (im *Importer) Build(ctx context.Context, targets []Target) ([]File, []*Err
 				targets = append(targets, Target{Kind: "zone", Name: z.Name})
 			}
 		}
-		targets = append(targets, Target{Kind: "access"}, Target{Kind: "r2"}, Target{Kind: "d1"})
+		targets = append(targets, Target{Kind: "access"}, Target{Kind: "r2"}, Target{Kind: "d1"}, Target{Kind: "workers"})
 	}
 	var files []File
 	var errs []*Error
@@ -116,6 +118,11 @@ func (im *Importer) Build(ctx context.Context, targets []Target) ([]File, []*Err
 			for _, a := range im.accounts {
 				f, err := im.d1Databases(ctx, a)
 				add("d1 "+a.Name, f, err)
+			}
+		case "workers":
+			for _, a := range im.accounts {
+				f, err := im.workers(ctx, a)
+				add("workers "+a.Name, f, err)
 			}
 		}
 	}
