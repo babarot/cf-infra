@@ -232,6 +232,11 @@ func TestD1CreateThenReplicationFails(t *testing.T) {
 	if want := map[string]string{"": "applied", "read_replication.mode": "unknown"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("statuses: %v", got)
 	}
+	// The database is one change, applied with its creation, as the text
+	// says.
+	if *doc.Summary.Applied != 1 || *doc.Summary.Failed != 0 || *doc.Summary.Skipped != 0 {
+		t.Errorf("summary: %d applied, %d failed, %d skipped", *doc.Summary.Applied, *doc.Summary.Failed, *doc.Summary.Skipped)
+	}
 }
 
 // TestD1Order checks that databases run after buckets and before zones,

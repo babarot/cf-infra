@@ -2,6 +2,7 @@ package infra
 
 import (
 	"context"
+	"fmt"
 	"html"
 	"strings"
 	"testing"
@@ -131,5 +132,59 @@ func TestMarkdownEscapes(t *testing.T) {
 	}
 	if cell(`"value"`) == cell("&#34;value&#34;") {
 		t.Error("two values show the same")
+	}
+}
+
+// TestSummaryMatchesText checks that the documents count a bucket or a
+// database as the text does, one change however many writes carry it: the
+// plan's counts in json and markdown, and apply's applied count, while each
+// write keeps an entry with its own status.
+func TestSummaryMatchesText(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		setup   func(w *world)
+		entries int
+	}{
+		{"a bucket's CORS, lifecycle and r2.dev change", func(w *world) {
+			w.fake().AddR2Bucket(account, "default", "images", "ENAM")
+			w.r2Manifest(bucketDoc("", "  managed_domain: { enabled: true }\n  cors:\n    - allowed: { origins: ['*'], methods: [GET] }\n  lifecycle: []\n"))
+		}, 3},
+		{"a new bucket with settings", func(w *world) {
+			w.r2Manifest(bucketDoc("", "  managed_domain: { enabled: true }\n  cors:\n    - allowed: { origins: ['*'], methods: [GET] }\n  lifecycle: []\n"))
+		}, 4},
+		{"a new database with read replication", func(w *world) {
+			w.d1Manifest(databaseDoc("", "  read_replication: { mode: auto }\n"))
+		}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			tc.setup(w)
+			res := w.plan()
+			c, u, d := res.Counts()
+			text := fmt.Sprintf("Plan: + %d to create   ~ %d to update   - %d to destroy", c, u, d)
+			w.mustContain(text)
+			if c+u+d != 1 {
+				t.Fatalf("want one change: %s", text)
+			}
+			plan := w.engine().PlanDocument(res)
+			var md strings.Builder
+			_ = plan.WriteMarkdown(&md)
+			if plan.Summary.Create != c || plan.Summary.Update != u || plan.Summary.Delete != d ||
+				!strings.Contains(md.String(), fmt.Sprintf("### Plan: %d to create, %d to update, %d to destroy", c, u, d)) {
+				t.Errorf("plan summary %+v, markdown:\n%s", plan.Summary, md.String())
+			}
+			results := w.applyOK(res)
+			w.mustContain("Apply complete! 1 change applied.")
+			doc := w.engine().ApplyDocument(res, results)
+			if len(doc.Changes) != tc.entries {
+				t.Errorf("entries: %+v", doc.Changes)
+			}
+			var js strings.Builder
+			_ = doc.Write(&js)
+			if *doc.Summary.Applied != 1 || *doc.Summary.Failed != 0 || *doc.Summary.Skipped != 0 || doc.Summary.Create != c || doc.Summary.Update != u ||
+				!strings.Contains(js.String(), `"applied": 1,`) {
+				t.Errorf("apply summary does not match the text:\n%s", js.String())
+			}
+		})
 	}
 }

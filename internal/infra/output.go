@@ -57,7 +57,8 @@ type Document struct {
 
 // Summary counts what the changes create, update and delete, as the text
 // output does. Applied, Failed and Skipped count changes, and are set only
-// by apply.
+// by apply. A bucket or a database counts as one change, as in Create and
+// Update, though each of its writes has an entry with its own status.
 type Summary struct {
 	Create  int  `json:"create"`
 	Update  int  `json:"update"`
@@ -185,9 +186,13 @@ func (e *Engine) ApplyDocument(r *PlanResult, results []ApplyResult) Document {
 		byTarget[res.Target] = res
 	}
 	applied, failed, skipped := 0, 0, 0
+	// A bucket or a database is one change in the plan's counts, however
+	// many writes carry it; the summary counts it once, as the text does.
+	counted := map[*Target]bool{}
 	for i := range d.Changes {
 		c := &d.Changes[i]
-		res, ok := byTarget[d.targets[i]]
+		t := d.targets[i]
+		res, ok := byTarget[t]
 		switch {
 		case !ok:
 			c.Status = "skipped"
@@ -195,6 +200,22 @@ func (e *Engine) ApplyDocument(r *PlanResult, results []ApplyResult) Document {
 			c.Status, c.Error = "skipped", fmt.Sprintf("not run: %s, which it depends on, did not succeed", res.Blocked.Label())
 		default:
 			c.Status, c.Error = opStatus(res.Ops, opName(*c))
+		}
+		if t.Bucket != nil || t.Database != nil {
+			if counted[t] {
+				continue
+			}
+			counted[t] = true
+			// The first write carries the change (r2.Step, d1.Step).
+			switch {
+			case !ok || res.Blocked != nil || len(res.Ops) == 0:
+				skipped++
+			case res.Ops[0].Outcome.Result.Applied():
+				applied++
+			default:
+				failed++
+			}
+			continue
 		}
 		switch c.Status {
 		case "applied":
