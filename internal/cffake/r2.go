@@ -548,3 +548,12 @@ func fakeRuleID(v any) string {
 	id, _ := m["id"].(string)
 	return id
 }
+
+// UpdateR2BucketInHook changes a stored bucket as UpdateR2Bucket does, for
+// a hook that runs while the fake is locked (ResponseHook, R2Hook), where
+// UpdateR2Bucket would wait for itself.
+func (f *Fake) UpdateR2BucketInHook(accountID, key string, change func(b *R2Bucket)) {
+	if b := f.r2Buckets(accountID)[key]; b != nil {
+		change(b)
+	}
+}

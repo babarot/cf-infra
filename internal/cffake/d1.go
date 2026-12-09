@@ -323,3 +323,25 @@ func (f *Fake) d1Hook(w http.ResponseWriter, r *http.Request) bool {
 	fail(w, status, code, msg)
 	return true
 }
+
+// DeleteD1Database removes a stored database, as a deletion in the
+// dashboard would. cf-infra never deletes one.
+func (f *Fake) DeleteD1Database(accountID, name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.d1Databases(accountID), name)
+}
+
+// DeleteD1DatabaseInHook is DeleteD1Database for a hook that runs while
+// the fake is locked (ResponseHook, D1Hook).
+func (f *Fake) DeleteD1DatabaseInHook(accountID, name string) {
+	delete(f.d1Databases(accountID), name)
+}
+
+// UpdateD1DatabaseInHook is UpdateD1Database for a hook that runs while
+// the fake is locked (ResponseHook, D1Hook).
+func (f *Fake) UpdateD1DatabaseInHook(accountID, name string, change func(d *D1Database)) {
+	if d := f.d1Databases(accountID)[name]; d != nil {
+		change(d)
+	}
+}

@@ -439,3 +439,47 @@ func (f *Fake) workerHook(w http.ResponseWriter, r *http.Request) bool {
 	fail(w, status, code, "injected failure")
 	return true
 }
+
+// DeleteWorker deletes a stored Worker, as someone else would between a
+// plan and its apply.
+func (f *Fake) DeleteWorker(accountID, name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.workerState(accountID).workers, name)
+}
+
+// DeleteRoute deletes a zone's routes of a pattern.
+func (f *Fake) DeleteRoute(z *Zone, pattern string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var kept []*fakeRoute
+	for _, r := range f.routesOf(z.ID) {
+		if r.Pattern != pattern {
+			kept = append(kept, r)
+		}
+	}
+	f.routes[z.ID] = kept
+}
+
+// DeleteCustomDomain detaches a custom domain, with its record, without
+// a request.
+func (f *Fake) DeleteCustomDomain(accountID, hostname string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s := f.workerState(accountID)
+	for i, d := range s.domains {
+		if d.Hostname != hostname {
+			continue
+		}
+		s.domains = append(s.domains[:i], s.domains[i+1:]...)
+		if z := f.zone(d.ZoneID); z != nil {
+			for j, rec := range z.Records {
+				if rec.ID == d.recordID {
+					z.Records = append(z.Records[:j], z.Records[j+1:]...)
+					break
+				}
+			}
+		}
+		return
+	}
+}

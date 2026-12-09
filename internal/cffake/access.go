@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"sort"
 )
 
@@ -377,4 +378,20 @@ func copyMap(m map[string]any) map[string]any {
 		out = map[string]any{}
 	}
 	return out
+}
+
+// DeleteApp removes an application, as a deletion in the dashboard would.
+func (f *Fake) DeleteApp(accountID, id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	acc := f.access(accountID)
+	acc.apps = slices.DeleteFunc(acc.apps, func(a map[string]any) bool { return a["id"] == id })
+}
+
+// DeletePolicy removes a policy, as a deletion in the dashboard would.
+func (f *Fake) DeletePolicy(accountID, id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	acc := f.access(accountID)
+	acc.policies = slices.DeleteFunc(acc.policies, func(p map[string]any) bool { return p["id"] == id })
 }
