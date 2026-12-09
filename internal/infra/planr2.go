@@ -204,54 +204,6 @@ func (e *Engine) planBucket(ctx context.Context, res *PlanResult, t *Target, r *
 	}
 }
 
-// exposure warns when r2.dev reaches a bucket that an Access application
-// protects through one of its custom domains: the r2.dev address does not
-// pass Access (ADR-011). The custom domains and the applications are taken
-// as they will be after apply: the ones the bucket has and the plan
-// attaches, and the remote applications with the manifests' domains. What
-// cannot be read is reported as not checked, never taken as unprotected.
-func (e *Engine) exposure(ctx context.Context, res *PlanResult, t *Target, wr *workerReader) []string {
-	p := t.Bucket
-	m := t.bucketDoc.Metadata
-	current := p.Before.CustomDomains
-	if !p.Create && t.bucketDoc.Spec.CustomDomains == nil {
-		var err error
-		if current, err = r2.FetchCustomDomains(ctx, e.Client, t.account.ID, m.BucketJurisdiction(), m.Name); err != nil {
-			return []string{fmt.Sprintf("r2.dev is enabled, and the bucket's custom domains cannot be read (%s), so whether Access protects one of them was not checked", describeWith(err, r2.ReadPermission))}
-		}
-	}
-	detached := map[string]bool{}
-	var domains []string
-	for _, d := range p.Domains {
-		switch d.Op {
-		case "-":
-			detached[d.Domain] = true
-		case "+":
-			domains = append(domains, d.Domain)
-		}
-	}
-	for _, d := range current {
-		if !detached[d.Domain] {
-			domains = append(domains, d.Domain)
-		}
-	}
-	if len(domains) == 0 {
-		return nil
-	}
-	sort.Strings(domains)
-	ps, err := protections(ctx, res, t.account.ID, wr)
-	if err != nil {
-		return []string{fmt.Sprintf("r2.dev is enabled, and the account's Access applications cannot be read (%s), so whether Access protects the bucket's custom domains (%s) was not checked", describe(err), strings.Join(domains, ", "))}
-	}
-	var out []string
-	for _, d := range domains {
-		if names := protectedBy(ps, d); len(names) > 0 {
-			out = append(out, fmt.Sprintf("r2.dev is enabled, and the custom domain %s is protected by the Access application %s; the r2.dev address reaches the bucket without passing Access", d, strings.Join(names, ", ")))
-		}
-	}
-	return out
-}
-
 // r2Reader reads buckets for plan, each name and jurisdiction once.
 type r2Reader struct {
 	c       *cf.Client
@@ -311,27 +263,4 @@ func (r *r2Reader) establishAbsent(ctx context.Context, accountID, jurisdiction,
 		return fmt.Errorf("bucket %s does not exist in jurisdiction %s, but a bucket of that name exists in fedramp; cf-infra does not create a second bucket of one name", name, jurisdiction)
 	}
 	return nil
-}
-
-// describeWith is describe with the permission a target needs named, such
-// as R2's or D1's.
-func describeWith(err error, permission string) string {
-	s := describe(err)
-	if strings.HasSuffix(s, "The token may lack the permission") {
-		s += " " + permission
-	}
-	return s
-}
-
-// accountCache lists the accounts once, when a target first needs them.
-type accountCache struct {
-	c    *cf.Client
-	once sync.Once
-	list []resolve.Account
-	err  error
-}
-
-func (a *accountCache) get(ctx context.Context) ([]resolve.Account, error) {
-	a.once.Do(func() { a.list, a.err = resolve.Accounts(ctx, a.c) })
-	return a.list, a.err
 }

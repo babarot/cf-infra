@@ -312,43 +312,6 @@ func TestR2CreateStopsAtTheFirstFailure(t *testing.T) {
 	}
 }
 
-// TestR2Exposure checks the warning about r2.dev on a bucket that Access
-// protects through a custom domain, and that what cannot be read is
-// reported as not checked.
-func TestR2Exposure(t *testing.T) {
-	w := newWorld(t)
-	fake := w.fake()
-	key := fake.AddR2Bucket(account, "default", "images", "ENAM")
-	fake.AddR2CustomDomain(account, key, w.fakeZone(), "img.example.com", true, "")
-	fake.AddApp(account, map[string]any{"name": "images", "domain": "img.example.com"})
-	w.r2Manifest(bucketDoc("", "  managed_domain: { enabled: true }\n"))
-	res := w.plan()
-	w.mustContain("⚠ r2.dev is enabled, and the custom domain img.example.com is protected by the Access application images")
-	doc := w.engine().PlanDocument(res)
-	if len(doc.Warnings) != 1 {
-		t.Errorf("warnings: %v", doc.Warnings)
-	}
-	w.applyOK(res)
-
-	// Unchanged, the warning stays; custom domains that cannot be read are
-	// not taken as unprotected.
-	w.out.Reset()
-	w.plan()
-	w.mustContain("r2.dev is enabled, and the custom domain img.example.com")
-	fake.R2ReadHook = func(path, _ string) (int, int) {
-		if strings.HasSuffix(path, "/domains/custom") {
-			return 403, 10000
-		}
-		return 0, 0
-	}
-	w.out.Reset()
-	res = w.plan()
-	w.mustContain("the bucket's custom domains cannot be read")
-	if doc := w.engine().PlanDocument(res); len(doc.Warnings) != 1 {
-		t.Errorf("warnings: %v", doc.Warnings)
-	}
-}
-
 // TestR2Order checks that buckets run after Tunnel ingress and before
 // zones, and depend on nothing.
 func TestR2Order(t *testing.T) {
