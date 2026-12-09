@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 )
 
@@ -54,7 +55,14 @@ func writeTargetMarkdown(b *strings.Builder, target string, changes []ChangeEntr
 			counts[c.Action]++
 			continue
 		}
-		for _, f := range flattenDetails(c.Field, c.Details) {
+		flat := flattenDetails(c.Field, c.Details)
+		// Details the API does all on its own count nothing, so the change
+		// keeps a row of its own, counted, above them.
+		if !slices.ContainsFunc(flat, func(f flatDetail) bool { return f.Action != "implied" }) {
+			rows = append(rows, row{c.Action, c.Resource, c.Name, c.Field, c.Before, c.After})
+			counts[c.Action]++
+		}
+		for _, f := range flat {
 			rows = append(rows, row{f.Action, c.Resource, c.Name, f.Field, f.Before, f.After})
 			// A row with details under it is counted through them.
 			if f.leaf {
