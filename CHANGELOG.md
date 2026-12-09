@@ -1,5 +1,12 @@
 # Changelog
 
+## [v0.1.1](https://github.com/babarot/cf-infra/compare/v0.1.0...v0.1.1) - 2026-12-09
+### Bug fixes
+- Show the version of a go install build by @babarot in https://github.com/babarot/cf-infra/pull/6
+- Show implied-only changes in the markdown plan by @babarot in https://github.com/babarot/cf-infra/pull/9
+### Refactorings
+- Split internal/infra into files by role by @babarot in https://github.com/babarot/cf-infra/pull/8
+
 ## [v0.1.0](https://github.com/babarot/cf-infra/commits/v0.1.0) - 2026-12-09
 
 The first release of cf-infra, which manages a Cloudflare account from YAML with no state file. The manifest format is `cf-infra/v1alpha1` and may change incompatibly in later releases.
