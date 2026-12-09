@@ -1,6 +1,6 @@
 # Why cf-infra
 
-cf-infra manages a Cloudflare account from YAML: DNS records, zone settings, Access applications and policies, and Tunnel ingress. Every `plan` reads the live state and compares it with the manifests; there is no state file.
+cf-infra manages a Cloudflare account from YAML: DNS records, zone settings, Access applications and policies, Tunnels and their ingress, and the existence and routing of Workers, R2 buckets and D1 databases. Every `plan` reads the live state and compares it with the manifests; there is no state file.
 
 ## Why not Terraform?
 
@@ -28,7 +28,7 @@ With no state, `plan` is the only review before `apply`. cf-infra keeps three pr
 Around them:
 
 - Access applications and Tunnel configurations are read again just before they are sent. If they changed after `plan`, `apply` stops instead of overwriting the change. DNS records are not read again before their batch. The response to every write is compared with the result `plan` predicted, and a difference is reported ([ADR-005](adr/005-the-api-is-used-through-raw-json-and-verified-writes.md)).
-- Protection is applied before exposure. `apply` runs Access policies, then applications, then Tunnel ingress, then DNS records, and a route or record does not go out if the application protecting its hostname failed ([ADR-006](adr/006-protection-is-applied-before-exposure.md)).
+- Protection is applied before exposure. `apply` runs Access policies, then applications, then Tunnels, Workers, R2 buckets and D1 databases, then zones, and an ingress rule, route, custom domain or record does not go out if the application protecting its hostname failed ([ADR-006](adr/006-protection-is-applied-before-exposure.md)).
 - A policy's plan lists every application that uses it, including those no manifest writes, so loosening a shared policy shows what it reaches.
 - `cf-infra import` writes manifests on which `plan` shows no changes right after. What it cannot write so that `plan` agrees is left out with a comment, never written partly.
 
