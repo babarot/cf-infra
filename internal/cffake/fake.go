@@ -148,8 +148,8 @@ type Tunnel struct {
 // New starts a fake. It is closed when the test ends, and the test fails
 // if any request was unknown.
 func New(t testing.TB) *Fake {
-	f := &Fake{tunnels: map[string][]Tunnel{}}
-	f.server = httptest.NewServer(http.HandlerFunc(f.serve))
+	f := NewDetached()
+	f.server = httptest.NewServer(f.Handler())
 	t.Cleanup(func() {
 		f.server.Close()
 		if u := f.Unknown(); len(u) > 0 {
@@ -158,6 +158,15 @@ func New(t testing.TB) *Fake {
 	})
 	return f
 }
+
+// NewDetached returns a fake that no test owns, for a program that serves
+// it on a server of its own, such as the one the demo recordings run.
+func NewDetached() *Fake {
+	return &Fake{tunnels: map[string][]Tunnel{}}
+}
+
+// Handler serves the fake's API.
+func (f *Fake) Handler() http.Handler { return http.HandlerFunc(f.serve) }
 
 // URL is the base URL to point the client at.
 func (f *Fake) URL() string { return f.server.URL + "/" }

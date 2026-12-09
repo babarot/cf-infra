@@ -13,12 +13,14 @@ gh-infra reuses the GitHub CLI's login. The Cloudflare CLI (`cf`) also stores a 
 ## Decision
 
 - cf-infra authenticates only with an API token from `CLOUDFLARE_API_TOKEN`. It does not read the `cf` CLI's stored login.
+- The token is sent only to the Cloudflare API at `https://api.cloudflare.com/client/v4/`. No environment variable, flag or setting changes where requests go, so a variable slipped into CI cannot send the token elsewhere. Tests and the demo recordings point a client at a fake API from code (`cf.Options.BaseURL`), in programs that are not released.
 - Manifests refer to accounts, zones, Tunnels and Access policies by name. `plan` resolves names to IDs. A name that matches more than one object, or that matches nothing in Cloudflare and nothing the same plan creates, is an error for the targets that use it. A reference to an object the same plan creates stays a name in the execution plan and is filled with the ID once that object exists; every other value in the execution plan is fixed at plan. A CNAME can name a Tunnel instead of writing its address.
 - The commands state the permissions they need. `validate` needs none, `plan` and `import` need read permissions only, and `apply` needs write permissions for the kinds the manifests contain.
 
 ## Alternatives
 
 - Reading the `cf` CLI's stored login. Rejected: it depends on an undocumented format of a CLI in beta. If `cf` gains a public command that prints a token, calling it can be added as a second source.
+- An environment variable for the API's address. Rejected: it would let the token be sent to any host, and nothing cf-infra users need depends on it; the demo recordings use a build of their own instead.
 - Passing the account ID in an environment variable. Rejected: one repository could not hold more than one account, and Tunnel CNAMEs would still contain UUIDs.
 
 ## Consequences

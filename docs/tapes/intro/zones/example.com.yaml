@@ -1,0 +1,15 @@
+apiVersion: cf-infra/v1alpha1
+kind: Zone
+metadata:
+  name: example.com
+spec:
+  settings:
+    ssl: strict
+    always_use_https: "on"
+    min_tls_version: "1.2"
+  records:
+    - { name: "@", type: A, content: 192.0.2.10, proxied: true }
+    - { name: www, type: CNAME, content: example.com, proxied: true }
+    - { name: status, type: CNAME, content: status.example.net, proxied: false, ttl: 300 }
+    - { name: "@", type: MX, content: mx.example.net, priority: 10, ttl: 3600 }
+    - { name: "@", type: TXT, content: "\"v=spf1 include:_spf.example.net ~all\"", ttl: 3600 }

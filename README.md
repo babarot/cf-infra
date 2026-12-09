@@ -4,6 +4,8 @@
 
 Declarative Cloudflare infrastructure management via YAML. Like Terraform, but for one Cloudflare account, and with no state file.
 
+<img src="./docs/demo.gif" alt="cf-infra demo showing apply bringing an account back to its manifests" />
+
 ```bash
 cf-infra import   # Write manifests from what Cloudflare holds
 cf-infra plan     # Show what would change

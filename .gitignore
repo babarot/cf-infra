@@ -4,3 +4,8 @@
 /coverage.out
 /dist/
 /.claude/
+
+# VHS demo (build artifacts in docs/tapes, GIFs copied to docs/)
+docs/tapes/.cf-infra-demo
+docs/tapes/*.gif
+docs/tapes/*.mp4

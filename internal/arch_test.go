@@ -16,7 +16,8 @@ var layers = map[string]int{
 	"infra": 5,
 }
 
-// testOnly packages may be imported by tests only.
+// testOnly packages may be imported by tests only, and by the demo
+// recordings' program, which lives outside internal/.
 var testOnly = map[string]bool{"cffake": true}
 
 func TestPackageLayers(t *testing.T) {
