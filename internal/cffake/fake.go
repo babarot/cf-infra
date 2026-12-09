@@ -65,6 +65,15 @@ type Fake struct {
 	// read with status and code when status is not zero. path is the
 	// request path without its leading slash.
 	WorkerReadHook func(path string) (status, code int)
+	// ResponseHook, when set, may change the result of a successful write
+	// response before it is sent: the write is stored as the fake runs
+	// it, and the response says otherwise, as one that does not match what
+	// was sent would. path is the request path without its leading slash;
+	// result is the decoded result, changed in place, and may be a map or
+	// a list. It stands in for an API that answers with something other
+	// than what it stored, which tests use to check that every write is
+	// read back.
+	ResponseHook func(method, path string, result any)
 
 	accessByAccount map[string]*Access
 	tunnelConfigs   map[string]*tunnelConfig
@@ -117,6 +126,9 @@ type Record struct {
 type Setting struct {
 	Value    string
 	Editable bool
+	// Raw, when set, is what a read shows as the value instead of Value:
+	// a setting whose value is not a string, as some of the API's are.
+	Raw any
 }
 
 // Meta is a record's meta.
@@ -226,6 +238,34 @@ func (f *Fake) id(prefix string) string {
 func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.ResponseHook != nil && r.Method != http.MethodGet {
+		rec := httptest.NewRecorder()
+		f.route(rec, r)
+		f.rewrite(w, r, rec)
+		return
+	}
+	f.route(w, r)
+}
+
+// rewrite sends the recorded response, with its result passed through
+// ResponseHook when the write succeeded.
+func (f *Fake) rewrite(w http.ResponseWriter, r *http.Request, rec *httptest.ResponseRecorder) {
+	body := rec.Body.Bytes()
+	var env map[string]any
+	if rec.Code < 300 && json.Unmarshal(body, &env) == nil && env["success"] == true {
+		res := env["result"]
+		f.ResponseHook(r.Method, strings.TrimPrefix(r.URL.Path, "/"), res)
+		env["result"] = res
+		body, _ = json.Marshal(env)
+	}
+	for k, v := range rec.Header() {
+		w.Header()[k] = v
+	}
+	w.WriteHeader(rec.Code)
+	_, _ = w.Write(body)
+}
+
+func (f *Fake) route(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	if r.Method != http.MethodGet {
 		f.requests = append(f.requests, r.Method+" "+r.URL.Path)
@@ -631,7 +671,11 @@ func sortedSettingIDs(z *Zone) []string {
 }
 
 func settingJSON(id string, s Setting) map[string]any {
-	return map[string]any{"id": id, "value": s.Value, "editable": s.Editable, "modified_on": nil}
+	var v any = s.Value
+	if s.Raw != nil {
+		v = s.Raw
+	}
+	return map[string]any{"id": id, "value": v, "editable": s.Editable, "modified_on": nil}
 }
 
 func (f *Fake) patchSetting(w http.ResponseWriter, r *http.Request, z *Zone, id string) {

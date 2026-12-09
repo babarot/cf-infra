@@ -2,6 +2,7 @@ package cffake
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 )
 
@@ -173,4 +174,13 @@ func (f *Fake) TunnelNamed(accountID, name string) (Tunnel, bool) {
 		}
 	}
 	return Tunnel{}, false
+}
+
+// DeleteTunnel removes a Tunnel and its configuration, as a deletion in
+// the dashboard would.
+func (f *Fake) DeleteTunnel(accountID, id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tunnels[accountID] = slices.DeleteFunc(f.tunnels[accountID], func(t Tunnel) bool { return t.ID == id })
+	delete(f.tunnelConfigs, id)
 }
