@@ -312,26 +312,3 @@ func (r *r2Reader) establishAbsent(ctx context.Context, accountID, jurisdiction,
 	}
 	return nil
 }
-
-// describeWith is describe with the permission a target needs named, such
-// as R2's or D1's.
-func describeWith(err error, permission string) string {
-	s := describe(err)
-	if strings.HasSuffix(s, "The token may lack the permission") {
-		s += " " + permission
-	}
-	return s
-}
-
-// accountCache lists the accounts once, when a target first needs them.
-type accountCache struct {
-	c    *cf.Client
-	once sync.Once
-	list []resolve.Account
-	err  error
-}
-
-func (a *accountCache) get(ctx context.Context) ([]resolve.Account, error) {
-	a.once.Do(func() { a.list, a.err = resolve.Accounts(ctx, a.c) })
-	return a.list, a.err
-}

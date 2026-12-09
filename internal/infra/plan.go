@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -396,36 +395,6 @@ func (e *Engine) Plan(ctx context.Context, paths []string) (*PlanResult, error) 
 	return res, nil
 }
 
-// tunnelCache lists each account's Tunnels once, when a manifest first
-// refers to one.
-type tunnelCache struct {
-	c  *cf.Client
-	mu sync.Mutex
-	m  map[string]*tunnelEntry
-}
-
-type tunnelEntry struct {
-	once sync.Once
-	list []resolve.Tunnel
-	err  error
-}
-
-func newTunnelCache(c *cf.Client) *tunnelCache {
-	return &tunnelCache{c: c, m: map[string]*tunnelEntry{}}
-}
-
-func (tc *tunnelCache) get(ctx context.Context, accountID string) ([]resolve.Tunnel, error) {
-	tc.mu.Lock()
-	e, ok := tc.m[accountID]
-	if !ok {
-		e = &tunnelEntry{}
-		tc.m[accountID] = e
-	}
-	tc.mu.Unlock()
-	e.once.Do(func() { e.list, e.err = resolve.Tunnels(ctx, tc.c, accountID) })
-	return e.list, e.err
-}
-
 // describe says what an error was, without the request path, which holds
 // IDs (cf.Describe).
 func describe(err error) string { return cf.Describe(err) }
@@ -435,4 +404,14 @@ func plural(n int, word string) string {
 		return fmt.Sprintf("1 %s", word)
 	}
 	return fmt.Sprintf("%d %ss", n, word)
+}
+
+// describeWith is describe with the permission a target needs named, such
+// as R2's or D1's.
+func describeWith(err error, permission string) string {
+	s := describe(err)
+	if strings.HasSuffix(s, "The token may lack the permission") {
+		s += " " + permission
+	}
+	return s
 }
