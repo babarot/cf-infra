@@ -265,12 +265,13 @@ func TestWorkerImportThenPlanIsEmpty(t *testing.T) {
 	fake.AddWorker(account, "app", true, true, true)
 	fake.AddWorker(account, "bare", false, false, false)
 	fake.AddRoute(z, "app.example.com/*", "app")
+	fake.AddRoute(z, "raw.example.com", "app")
 	fake.AddRoute(&cffake.Zone{ID: "zone-unseen"}, "app.example.net/*", "app")
 	fake.AddCustomDomain(account, z, "api.example.com", "app")
 	fake.AddApp(account, map[string]any{"name": "app", "type": "self_hosted", "domain": "app.example.com"})
 	w.importAll()
 	got := w.file("workers.yaml")
-	for _, want := range []string{"name: app\n", "pattern: \"app.example.com/*\"", "pattern: \"app.example.net/*\"", "hostname: api.example.com", "name: bare\nspec: {}"} {
+	for _, want := range []string{"name: app\n", "pattern: \"app.example.com/*\"", "pattern: \"app.example.net/*\"", "pattern: raw.example.com\n", "hostname: api.example.com", "name: bare\nspec: {}"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("workers.yaml does not hold %q:\n%s", want, got)
 		}

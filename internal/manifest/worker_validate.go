@@ -83,10 +83,11 @@ func validateWorkers(set *Set) Errors {
 }
 
 // CheckPattern checks a route pattern: a hostname, perhaps starting with
-// a wildcard, then a path. Patterns are compared as written, so the
-// hostname is written in lower case.
+// a wildcard, then a path, which may be left out as the API allows.
+// Patterns are compared as written, so the hostname is written in lower
+// case.
 func CheckPattern(p string) string {
-	host, path := PatternHost(p)
+	host, _ := PatternHost(p)
 	switch {
 	case p == "":
 		return "a route has no pattern"
@@ -94,8 +95,6 @@ func CheckPattern(p string) string {
 		return fmt.Sprintf("route %s has a scheme; write the pattern without it, such as example.com/*", p)
 	case host == "" || host == "*":
 		return fmt.Sprintf("route %s has no hostname", p)
-	case path == "":
-		return fmt.Sprintf("route %s has no path; write a path, such as %s/*", p, p)
 	case host != strings.ToLower(host):
 		return fmt.Sprintf("route %s has upper case in its hostname; write it in lower case", p)
 	case strings.HasSuffix(host, "."):

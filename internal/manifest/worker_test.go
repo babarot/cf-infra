@@ -10,7 +10,7 @@ import (
 // TestValidateWorkers checks the Worker rules validation enforces.
 func TestValidateWorkers(t *testing.T) {
 	for _, tc := range []struct{ doc, want string }{
-		{"metadata: { name: a }\nspec:\n  routes:\n    - pattern: example.com\n", "has no path"},
+		{"metadata: { name: a }\nspec:\n  routes:\n    - pattern: /*\n", "has no hostname"},
 		{"metadata: { name: a }\nspec:\n  routes:\n    - pattern: https://example.com/*\n", "has a scheme"},
 		{"metadata: { name: a }\nspec:\n  routes:\n    - pattern: App.example.com/*\n", "upper case"},
 		{"metadata: { name: a }\nspec:\n  routes:\n    - pattern: a.*.example.com/*\n", "wildcard inside"},
@@ -30,6 +30,16 @@ func TestValidateWorkers(t *testing.T) {
 		errs, _ := Validate(set)
 		if !strings.Contains(errs.Error(), tc.want) {
 			t.Errorf("%q: errors %q, want %q", tc.doc, errs.Error(), tc.want)
+		}
+	}
+}
+
+// TestCheckPatternWithoutPath checks that a route may leave out its path,
+// as the API allows.
+func TestCheckPatternWithoutPath(t *testing.T) {
+	for _, p := range []string{"example.com", "*.example.com", "app.example.com"} {
+		if msg := CheckPattern(p); msg != "" {
+			t.Errorf("CheckPattern(%q) = %q, want no error", p, msg)
 		}
 	}
 }
