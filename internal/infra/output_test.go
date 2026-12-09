@@ -243,3 +243,33 @@ func TestSummaryMatchesText(t *testing.T) {
 		})
 	}
 }
+
+// TestMarkdownImpliedOnly checks that a change whose details are all done
+// by the API on its own keeps a row of its own and is counted, as the text
+// counts it: a Worker custom domain added or removed, an R2 custom domain
+// removed.
+func TestMarkdownImpliedOnly(t *testing.T) {
+	implied := []Detail{{Field: "dns_record", Action: "implied"}, {Field: "certificate", Action: "implied"}}
+	for _, tc := range []struct {
+		name     string
+		change   ChangeEntry
+		row, sum string
+	}{
+		{"a Worker custom domain added", ChangeEntry{Resource: "worker_custom_domain", Action: "create", Name: "api.example.com", Details: implied},
+			"| + | worker&#95;custom&#95;domain | <code>api.example.com</code> |", "1 to create"},
+		{"a Worker custom domain removed", ChangeEntry{Resource: "worker_custom_domain", Action: "delete", Name: "api.example.com", Details: implied},
+			"| - | worker&#95;custom&#95;domain | <code>api.example.com</code> |", "1 to destroy"},
+		{"an R2 custom domain removed", ChangeEntry{Resource: "r2_custom_domain", Action: "delete", Name: "cdn.example.com", Details: implied},
+			"| - | r2&#95;custom&#95;domain | <code>cdn.example.com</code> |", "1 to destroy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.change.Target = "Worker acme/shop"
+			var b strings.Builder
+			writeTargetMarkdown(&b, tc.change.Target, []ChangeEntry{tc.change})
+			md := b.String()
+			if !strings.Contains(md, tc.row) || !strings.Contains(md, "</code>: "+tc.sum+"</summary>") || strings.Count(md, "| ↳ |") != 2 {
+				t.Errorf("markdown:\n%s", md)
+			}
+		})
+	}
+}
