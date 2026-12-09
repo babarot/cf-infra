@@ -1,0 +1,19 @@
+apiVersion: cf-infra/v1alpha1
+kind: AccessPolicy
+metadata:
+  name: Allow team
+spec:
+  decision: allow
+  include:
+    - email_domain: example.com
+  exclude: []
+  require: []
+---
+apiVersion: cf-infra/v1alpha1
+kind: AccessApplication
+metadata:
+  name: admin
+spec:
+  domain: admin.example.com
+  session_duration: 24h
+  policies: [Allow team]

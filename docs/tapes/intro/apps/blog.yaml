@@ -1,0 +1,15 @@
+apiVersion: cf-infra/v1alpha1
+kind: Worker
+metadata:
+  name: blog
+spec:
+  routes:
+    - pattern: "example.com/blog/*"
+---
+apiVersion: cf-infra/v1alpha1
+kind: D1Database
+metadata:
+  name: blog-db
+spec:
+  read_replication:
+    mode: disabled

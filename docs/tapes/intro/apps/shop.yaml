@@ -1,0 +1,30 @@
+apiVersion: cf-infra/v1alpha1
+kind: Worker
+metadata:
+  name: shop
+spec:
+  custom_domains:
+    - hostname: shop.example.com
+    - hostname: api.example.com
+---
+apiVersion: cf-infra/v1alpha1
+kind: R2Bucket
+metadata:
+  name: shop-images
+spec:
+  location_hint: apac
+---
+apiVersion: cf-infra/v1alpha1
+kind: R2Bucket
+metadata:
+  name: shop-backups
+spec:
+  location_hint: apac
+---
+apiVersion: cf-infra/v1alpha1
+kind: D1Database
+metadata:
+  name: shop-db
+spec:
+  read_replication:
+    mode: auto
