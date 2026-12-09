@@ -25,7 +25,7 @@ func newValidateCmd(env Env) *cobra.Command {
 			for _, w := range warns {
 				p.Warning("warning", w.Source.String()+": "+w.Message)
 			}
-			n := len(set.Zones)
+			n := set.Len()
 			p.Message(fmt.Sprintf("%s %d %s valid", ui.Icon(ui.IconSuccess), n, map[bool]string{true: "manifest is", false: "manifests are"}[n == 1]))
 			return nil
 		},

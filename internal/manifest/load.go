@@ -50,6 +50,11 @@ type Set struct {
 	Workers      []*WorkerDoc
 }
 
+// Len is the number of documents in the set.
+func (s *Set) Len() int {
+	return len(s.Zones) + len(s.Policies) + len(s.Applications) + len(s.Tunnels) + len(s.Buckets) + len(s.Databases) + len(s.Workers)
+}
+
 // Error is a problem in a manifest, with where it is.
 type Error struct {
 	Source  Source

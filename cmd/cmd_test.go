@@ -117,6 +117,18 @@ func TestExitCodeOnError(t *testing.T) {
 	}
 }
 
+// TestValidateCountsEveryKind checks that validate counts the documents
+// of every kind, not only zones.
+func TestValidateCountsEveryKind(t *testing.T) {
+	r := setup(t)
+	if err := os.WriteFile(filepath.Join(r.dir, "app.yaml"), []byte("apiVersion: cf-infra/v1alpha1\nkind: Worker\nmetadata: { name: app }\nspec: {}\n---\napiVersion: cf-infra/v1alpha1\nkind: D1Database\nmetadata: { name: app }\nspec: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code := r.exec("validate"); code != 0 || !strings.Contains(r.out.String(), "3 manifests are valid") {
+		t.Errorf("validate exits 0 and counts 3 documents, got %d\n%s", code, r.out.String())
+	}
+}
+
 func TestMissingToken(t *testing.T) {
 	root := NewRootCmd("test", "HEAD", Env{Printer: ui.New(&bytes.Buffer{}, &bytes.Buffer{}), Getenv: func(string) string { return "" }})
 	root.SetArgs([]string{"plan", t.TempDir()})
