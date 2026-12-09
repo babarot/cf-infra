@@ -132,7 +132,10 @@ func (f *Fake) serveD1(w http.ResponseWriter, r *http.Request, parts []string) b
 			for n := range dbs {
 				names = append(names, n)
 			}
-			sort.Strings(names)
+			// The real list is not in name order (newest first, measured
+			// 2026-12-05); reverse name order makes a caller that needs
+			// name order sort.
+			sort.Sort(sort.Reverse(sort.StringSlice(names)))
 			items := []any{}
 			for _, n := range names {
 				d := dbs[n]

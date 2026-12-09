@@ -3,6 +3,7 @@ package importer
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/babarot/cf-infra/internal/d1"
@@ -18,6 +19,8 @@ func (im *Importer) d1Databases(ctx context.Context, a resolve.Account) ([]File,
 	if err != nil {
 		return nil, fmt.Errorf("the account's D1 databases cannot be listed: %w", err)
 	}
+	// The list is newest first; name order keeps the file stable.
+	slices.Sort(names)
 	var docs, left []string
 	for _, n := range names {
 		doc, notes, err := im.databaseDoc(ctx, a.ID, n, account)

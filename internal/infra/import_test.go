@@ -167,6 +167,9 @@ func TestImportThenPlanIsEmpty(t *testing.T) {
 	if strings.Count(df, "kind: D1Database") != 3 || strings.Contains(df, "location_hint") {
 		t.Errorf("the D1 file:\n%s", df)
 	}
+	if a, e, f := strings.Index(df, "name: app\n"), strings.Index(df, "name: events\n"), strings.Index(df, "name: future\n"); a > e || e > f {
+		t.Errorf("the D1 file is not in name order:\n%s", df)
+	}
 
 	if os.Getenv("SHOW_IMPORT") != "" {
 		t.Log(w.out.String() + "\n" + zf + "\n" + af + "\n" + rf + "\n" + df)
