@@ -198,7 +198,8 @@ func TestAccessCreateWritesOptionalFields(t *testing.T) {
 
 	a := fake.AddPolicy(account, map[string]any{"name": "a", "decision": "allow", "include": []any{emailRule("a@example.com")}})
 	b := fake.AddPolicy(account, map[string]any{"name": "b", "decision": "allow", "include": []any{emailRule("b@example.com")}})
-	fake.SetAppField(account, app["id"].(string), "policies", []any{
+	appID, _ := app["id"].(string)
+	fake.SetAppField(account, appID, "policies", []any{
 		map[string]any{"id": a, "precedence": float64(1)}, map[string]any{"id": b, "precedence": float64(2)}})
 	w.accessManifest(appDoc("wiki", "  app_launcher_visible: true\n  policies: [a]\n"))
 	w.out.Reset()

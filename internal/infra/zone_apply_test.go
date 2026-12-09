@@ -17,6 +17,12 @@ func batchResultList(result any, key string) []any {
 	return l
 }
 
+// firstBatchResult is the first record of a batch response's list.
+func firstBatchResult(result any, key string) map[string]any {
+	m, _ := batchResultList(result, key)[0].(map[string]any)
+	return m
+}
+
 // TestDNSBatchResponseMismatch checks that a batch response that does not
 // match what the plan predicted is reported as Mismatched, with the count or
 // the field that differs: the batch is stored as sent, and the response is
@@ -31,13 +37,13 @@ func TestDNSBatchResponseMismatch(t *testing.T) {
 		{"patch missing", func(m map[string]any) { m["patches"] = []any{} }, []string{"0 records changed, 1 planned"}},
 		{"post missing", func(m map[string]any) { m["posts"] = []any{} }, []string{"0 records created, 1 planned"}},
 		{"patch of another record", func(m map[string]any) {
-			batchResultList(m, "patches")[0].(map[string]any)["id"] = "other-record"
+			firstBatchResult(m, "patches")["id"] = "other-record"
 		}, []string{"record other-record was changed but not planned"}},
 		{"patched ttl", func(m map[string]any) {
-			batchResultList(m, "patches")[0].(map[string]any)["ttl"] = float64(1)
+			firstBatchResult(m, "patches")["ttl"] = float64(1)
 		}, []string{"A a.example.com: ttl is 1, predicted 600"}},
 		{"created content and comment", func(m map[string]any) {
-			p := batchResultList(m, "posts")[0].(map[string]any)
+			p := firstBatchResult(m, "posts")
 			p["content"] = "192.0.2.99"
 			p["comment"] = "changed"
 		}, []string{"A n.example.com: content is 192.0.2.99, predicted 192.0.2.9", "A n.example.com: comment is changed, predicted "}},
@@ -57,8 +63,8 @@ func TestDNSBatchResponseMismatch(t *testing.T) {
 			res := w.plan()
 			w.mustContain("Plan: + 1 to create")
 			fake.ResponseHook = func(method, path string, result any) {
-				if strings.HasSuffix(path, "/dns_records/batch") {
-					tc.mutate(result.(map[string]any))
+				if m, ok := result.(map[string]any); ok && strings.HasSuffix(path, "/dns_records/batch") {
+					tc.mutate(m)
 				}
 			}
 			results, err := w.engine().Apply(context.Background(), res)
@@ -110,8 +116,8 @@ func TestSettingResponseMismatch(t *testing.T) {
 			w.manifest(header("spec:\n  settings: { http3: on }\n"))
 			res := w.plan()
 			fake.ResponseHook = func(method, path string, result any) {
-				if strings.HasSuffix(path, "/settings/http3") {
-					result.(map[string]any)["value"] = tc.value
+				if m, ok := result.(map[string]any); ok && strings.HasSuffix(path, "/settings/http3") {
+					m["value"] = tc.value
 				}
 			}
 			results, err := w.engine().Apply(context.Background(), res)

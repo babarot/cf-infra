@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -258,9 +259,7 @@ func (f *Fake) rewrite(w http.ResponseWriter, r *http.Request, rec *httptest.Res
 		env["result"] = res
 		body, _ = json.Marshal(env)
 	}
-	for k, v := range rec.Header() {
-		w.Header()[k] = v
-	}
+	maps.Copy(w.Header(), rec.Header())
 	w.WriteHeader(rec.Code)
 	_, _ = w.Write(body)
 }
