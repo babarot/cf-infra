@@ -1,6 +1,19 @@
 // Package infra drives plan, apply and validate: it reads manifests,
 // resolves names, fetches and plans each target, prints the plan and runs
 // it. It is the only package that knows every other.
+//
+// The files:
+//
+//   - plan.go: Engine, Target, PlanResult and the order of Plan
+//   - planzone.go, plantunnel.go, planaccess.go, planworker.go, planr2.go,
+//     pland1.go: the plan of each kind
+//   - deps.go: the edges between targets that set the apply order (ADR-006)
+//   - exposure.go: whether Access covers what a Worker or bucket exposes
+//   - reader.go: the reads that several kinds share, each done once
+//   - apply.go: Apply, and the checks it repeats just before writing
+//   - format.go: the plan as text; output.go and markdown.go: as JSON and
+//     Markdown
+//   - import.go: Import
 package infra
 
 import (
